@@ -1,0 +1,333 @@
+"""Host checks for composite descriptors, HID requests, and report lifetimes."""
+
+import contextlib
+import io
+from pathlib import Path
+import runpy
+import struct
+import sys
+from types import ModuleType, SimpleNamespace
+import unittest
+from unittest.mock import Mock, call, patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "firmware"))
+
+from controller import hid_report, sensors
+
+
+def builtin_driver(interface=2, endpoint=3):
+    descriptor = struct.pack(
+        "<BBHBBBBHHHBBBB", 18, 1, 0x0200, 0xEF, 2, 1, 64,
+        0x2E8A, 5, 0x0100, 1, 2, 3, 1,
+    )
+    cdc = bytes((
+        8, 11, 0, 2, 2, 2, 1, 0,
+        9, 4, 0, 0, 1, 2, 2, 1, 0,
+        5, 0x24, 0, 0x10, 1,
+        5, 0x24, 1, 0, 1,
+        4, 0x24, 2, 2,
+        5, 0x24, 6, 0, 1,
+        7, 5, 0x81, 3, 8, 0, 16,
+        9, 4, 1, 0, 2, 10, 0, 0, 0,
+        7, 5, 2, 2, 64, 0, 0,
+        7, 5, 0x82, 2, 64, 0, 0,
+    ))
+    cfg = struct.pack("<BBHBBBBB", 9, 2, 9 + len(cdc), 2, 1, 0, 0x80, 50) + cdc
+    return SimpleNamespace(
+        desc_dev=descriptor, desc_cfg=cfg, itf_max=interface, ep_max=endpoint,
+    )
+
+
+def descriptors(data):
+    offset = 0
+    while offset < len(data):
+        length = data[offset]
+        if length < 2 or offset + length > len(data):
+            raise AssertionError("Invalid USB descriptor length")
+        yield bytes(data[offset:offset + length])
+        offset += length
+
+
+def state(x=32768, y=32768, a=False, b=False, bootsel=False):
+    return {
+        "x": x, "y": y, "button_bootsel": bootsel,
+        "button_a": a, "button_b": b,
+    }
+
+
+class UsbGamepadTests(unittest.TestCase):
+    def setUp(self):
+        self.usb = Mock()
+        self.usb.active.return_value = True
+        self.usb.submit_xfer.return_value = True
+        self.driver = builtin_driver()
+        self.reporter = hid_report.HidReporter(self.usb, self.driver)
+        self.clock = 0
+        self.ticks = patch.object(
+            hid_report.time, "ticks_ms", lambda: self.clock, create=True
+        )
+        self.diff = patch.object(
+            hid_report.time, "ticks_diff", lambda now, before: now - before, create=True
+        )
+        self.ticks.start()
+        self.diff.start()
+        self.addCleanup(self.ticks.stop)
+        self.addCleanup(self.diff.stop)
+
+    def open(self):
+        self.reporter.open_interface(bytes((9, 4, self.reporter.interface, 0, 1, 3, 0, 0, 0)))
+
+    def request(self, kind, code, value=0, length=0, index=None, stage=1):
+        return self.reporter.control_transfer(stage, struct.pack(
+            "<BBHHH", kind, code, value,
+            self.reporter.interface if index is None else index, length,
+        ))
+
+    def test_composite_preserves_cdc_and_allocates_hid_interface_and_endpoint(self):
+        for interface, endpoint in ((2, 3), (4, 5)):
+            with self.subTest(interface=interface, endpoint=endpoint):
+                driver = builtin_driver(interface, endpoint)
+                reporter = hid_report.HidReporter(self.usb, driver)
+                cfg = reporter.config_descriptor
+                self.assertEqual(struct.unpack_from("<H", cfg, 2)[0], len(cfg))
+                self.assertEqual(cfg[4], driver.desc_cfg[4] + 1)
+                self.assertEqual(cfg[9:len(driver.desc_cfg)], driver.desc_cfg[9:])
+                self.assertEqual(reporter.device_descriptor, driver.desc_dev)
+                added = list(descriptors(cfg[len(driver.desc_cfg):]))
+                self.assertEqual(added[0], bytes((9, 4, interface, 0, 1, 3, 0, 0, 0)))
+                self.assertEqual(added[1][1], 0x21)
+                self.assertEqual(struct.unpack_from("<H", added[1], 7)[0],
+                                 len(hid_report.REPORT_DESCRIPTOR))
+                self.assertEqual(added[2][2], 0x80 | endpoint)
+                self.assertEqual(added[2][3], 3)
+                self.assertEqual(struct.unpack_from("<H", added[2], 4)[0], 5)
+                builtin_endpoints = {
+                    desc[2] for desc in descriptors(driver.desc_cfg) if desc[1] == 5
+                }
+                self.assertNotIn(added[2][2], builtin_endpoints)
+
+    def test_report_descriptor_describes_gamepad_and_matches_wire_reports(self):
+        data = hid_report.REPORT_DESCRIPTOR
+        page = count = size = logical_min = logical_max = 0
+        usages = []
+        inputs = []
+        collection = None
+        offset = 0
+        while offset < len(data):
+            prefix = data[offset]
+            length = (0, 1, 2, 4)[prefix & 3]
+            value = int.from_bytes(data[offset + 1:offset + 1 + length], "little")
+            tag = prefix & 0xFC
+            if tag == 0x04:
+                page = value
+            elif tag == 0x08:
+                usages.append(value)
+            elif tag == 0x14:
+                logical_min = value
+            elif tag == 0x24:
+                logical_max = value
+            elif tag == 0x74:
+                size = value
+            elif tag == 0x94:
+                count = value
+            elif tag == 0xA0:
+                collection = (page, usages[-1], value)
+                usages = []
+            elif tag == 0x80:
+                inputs.append((page, size, count, logical_min, logical_max, value, usages))
+                usages = []
+            offset += length + 1
+        self.assertEqual(collection, (1, 5, 1))
+        self.assertEqual(inputs[0], (1, 16, 2, 0, 65535, 2, [0x30, 0x31]))
+        self.assertEqual(inputs[1][:6], (9, 1, 3, 0, 1, 2))
+        self.assertEqual(inputs[2][1:3], (5, 1))
+        self.assertEqual(inputs[2][5] & 1, 1)
+        self.assertEqual(sum(item[1] * item[2] for item in inputs), 40)
+        self.assertEqual(len(hid_report.pack_report(state())), 5)
+
+    def test_packs_extremes_and_independent_buttons_with_zero_padding(self):
+        self.assertEqual(hid_report.pack_report(state(0, 65535, True)), b"\0\0\xff\xff\x02")
+        self.assertEqual(struct.unpack("<HHB", hid_report.pack_report(state(a=False, b=True))),
+                         (32768, 32768, 4))
+        self.assertEqual(struct.unpack("<HHB", hid_report.pack_report(state(bootsel=True))),
+                         (32768, 32768, 1))
+        self.assertEqual(struct.unpack("<HHB", hid_report.pack_report(
+            state(-20, 70000, True, True, True)
+        )), (0, 65535, 7))
+
+    def test_rejects_invalid_report_values_explicitly(self):
+        for value in (False, 0.5, float("nan"), "123"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                hid_report.pack_report(state(x=value))
+        for name in ("button_bootsel", "button_a", "button_b"):
+            invalid = state()
+            invalid[name] = 1
+            with self.subTest(button=name), self.assertRaises(ValueError):
+                hid_report.pack_report(invalid)
+        with self.assertRaises(KeyError):
+            hid_report.pack_report({})
+
+    def test_serves_descriptors_current_report_and_idle_requests(self):
+        self.assertEqual(self.request(0x81, 6, 0x2200, 7), hid_report.REPORT_DESCRIPTOR[:7])
+        self.assertEqual(self.request(0x81, 6, 0x2100, 9), hid_report.HID_DESCRIPTOR)
+        self.reporter.send(state(100, 200, True))
+        self.assertEqual(self.request(0xA1, 1, 0x0100, 5), struct.pack("<HHB", 100, 200, 2))
+        self.assertTrue(self.request(0x21, 0x0A, 0x0200))
+        self.assertEqual(self.reporter.idle_rate, 0)
+        self.assertTrue(self.request(0x21, 0x0A, 0x0200, stage=3))
+        self.assertEqual(self.request(0xA1, 2, length=1), b"\x02")
+        self.assertTrue(self.request(0xA1, 2, length=1, stage=3))
+
+    def test_stalls_requests_for_other_interfaces_and_unsupported_reports(self):
+        for args in (
+            (0x81, 6, 0x2201, 32),
+            (0xA1, 1, 0x0200, 5),
+            (0x21, 9, 0x0200, 5),
+            (0x21, 0x0A, 0x0201, 0),
+            (0xA1, 3, 0, 1),
+        ):
+            with self.subTest(args=args):
+                self.assertFalse(self.request(*args))
+        self.assertFalse(self.request(0x81, 6, 0x2200, 32, index=0))
+
+    def test_waits_for_configuration_and_retries_unavailable_endpoint(self):
+        self.assertFalse(self.reporter.send(state()))
+        self.usb.submit_xfer.assert_not_called()
+        self.open()
+        self.usb.submit_xfer.return_value = False
+        self.assertFalse(self.reporter.send(state()))
+        self.usb.submit_xfer.return_value = True
+        self.assertTrue(self.reporter.send(state()))
+        self.assertEqual(self.usb.submit_xfer.call_count, 2)
+
+    def test_busy_transfer_retains_buffer_and_next_send_uses_latest_state(self):
+        self.open()
+        self.assertTrue(self.reporter.send(state(100, 200)))
+        submitted = self.usb.submit_xfer.call_args.args[1]
+        self.assertFalse(self.reporter.send(state(300, 400, True)))
+        self.assertEqual(submitted, struct.pack("<HHB", 100, 200, 0))
+        self.usb.submit_xfer.assert_called_once()
+        self.assertTrue(self.reporter.transfer_complete(self.reporter.endpoint, 0, 5))
+        self.assertTrue(self.reporter.send(state(300, 400, True)))
+        self.assertEqual(self.usb.submit_xfer.call_args.args[1], struct.pack("<HHB", 300, 400, 2))
+
+    def test_honors_idle_rate_and_sends_changed_state_without_waiting(self):
+        self.open()
+        self.reporter.send(state())
+        self.reporter.transfer_complete(self.reporter.endpoint, 0, 5)
+        self.assertFalse(self.reporter.send(state()))
+        self.request(0x21, 0x0A, 0x0200, stage=3)
+        self.clock = 7
+        self.assertFalse(self.reporter.send(state()))
+        self.clock = 8
+        self.assertTrue(self.reporter.send(state()))
+        self.reporter.transfer_complete(self.reporter.endpoint, 0, 5)
+        self.assertTrue(self.reporter.send(state(a=True)))
+
+    def test_reset_clears_pending_transfer_and_reenumeration_resends_state(self):
+        self.open()
+        self.reporter.send(state())
+        self.reporter.reset()
+        self.assertFalse(self.reporter.send(state()))
+        self.open()
+        self.assertTrue(self.reporter.send(state()))
+
+    def test_failed_or_short_transfer_is_logged_outside_callback_and_retried(self):
+        for result, length in ((1, 0), (0, 4)):
+            with self.subTest(result=result, length=length):
+                self.open()
+                self.reporter.send(state())
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    self.reporter.transfer_complete(self.reporter.endpoint, result, length)
+                    self.assertEqual(output.getvalue(), "")
+                    self.assertTrue(self.reporter.send(state()))
+                self.assertIn("USB HID transfer failed", output.getvalue())
+                self.reporter.reset()
+
+    def test_configuration_retains_identity_cdc_and_the_boot_reporter(self):
+        usb_type = Mock(return_value=self.usb)
+        usb_type.BUILTIN_CDC = self.driver
+        machine = ModuleType("machine")
+        machine.USBDevice = usb_type
+        machine.unique_id = lambda: b"\x01\xab\xcd\xef"
+        config = ModuleType("config")
+        config.__dict__.update(runpy.run_path(str(ROOT / "firmware/config.py")))
+        with (
+            patch.dict(sys.modules, {"machine": machine, "config": config}),
+            patch.object(hid_report, "_reporter", None),
+        ):
+            reporter = hid_report.configure_usb()
+            self.assertIs(hid_report.get_reporter(), reporter)
+        self.assertIs(self.usb.builtin_driver, self.driver)
+        self.assertEqual(self.usb.active.call_args_list, [call(False), call(True)])
+        args, kwargs = self.usb.config.call_args
+        self.assertEqual(args[0], self.driver.desc_dev)
+        self.assertEqual(kwargs["desc_strs"], {
+            1: config.USB_MANUFACTURER, 2: config.USB_PRODUCT, 3: "01ABCDEF",
+        })
+        self.assertEqual(kwargs["open_itf_cb"], reporter.open_interface)
+        self.assertEqual(kwargs["reset_cb"], reporter.reset)
+        self.assertEqual(kwargs["control_xfer_cb"], reporter.control_transfer)
+        self.assertEqual(kwargs["xfer_cb"], reporter.transfer_complete)
+        with patch.object(hid_report, "_reporter", None), self.assertRaises(RuntimeError):
+            hid_report.get_reporter()
+
+    def test_main_sends_gamepad_report_and_services_companion_on_same_tick(self):
+        self.open()
+        snapshot = state(100, 200, True)
+        sensors = Mock()
+        sensors.read.return_value = snapshot
+        calibration = Mock()
+        calibration.apply.return_value = snapshot
+        calibration_type = Mock()
+        calibration_type.load.return_value = calibration
+        link = Mock()
+        namespace = runpy.run_path(str(ROOT / "firmware/main.py"))
+        with (
+            patch.object(hid_report, "_reporter", self.reporter),
+            patch.dict(namespace["main"].__globals__, {
+                "Sensors": lambda: sensors,
+                "Calibration": calibration_type,
+                "CompanionLink": lambda: link,
+                "time": SimpleNamespace(sleep_ms=Mock(side_effect=StopIteration)),
+            }),
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaises(StopIteration),
+        ):
+            namespace["main"]()
+        self.assertEqual(self.usb.submit_xfer.call_args.args[1], struct.pack("<HHB", 100, 200, 2))
+        link.poll.assert_called_once_with(snapshot, snapshot, calibration)
+
+    def test_sensor_bootsel_press_release_maps_to_button_one(self):
+        rp2 = ModuleType("rp2")
+        rp2.bootsel_button = Mock(side_effect=(0, 1, 0))
+        adc_x, adc_y = Mock(), Mock()
+        adc_x.read_u16.return_value = 1234
+        adc_y.read_u16.return_value = 5678
+        pin_a, pin_b = Mock(), Mock()
+        pin_a.value.return_value = pin_b.value.return_value = 1
+        with (
+            patch.dict(sys.modules, {"rp2": rp2}),
+            patch.object(sensors, "ADC", Mock(side_effect=(adc_x, adc_y))),
+            patch.object(sensors, "Pin", Mock(side_effect=(pin_a, pin_b))),
+        ):
+            sensor = sensors.Sensors()
+            snapshots = [sensor.read() for _ in range(3)]
+        self.assertEqual([sample["button_bootsel"] for sample in snapshots], [False, True, False])
+        self.assertEqual(
+            [struct.unpack("<HHB", hid_report.pack_report(sample)) for sample in snapshots],
+            [(1234, 5678, 0), (1234, 5678, 1), (1234, 5678, 0)],
+        )
+
+    def test_desktop_sensor_snapshot_includes_unpressed_bootsel(self):
+        with patch.object(sensors, "ADC", None):
+            snapshot = sensors.Sensors().read()
+        self.assertIs(snapshot["button_bootsel"], False)
+        self.assertEqual(hid_report.pack_report(snapshot), bytes(5))
+
+
+if __name__ == "__main__":
+    unittest.main()

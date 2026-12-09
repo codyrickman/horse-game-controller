@@ -4,6 +4,10 @@ A custom game controller built on a Raspberry Pi Pico 2 running
 MicroPython, with a cross-platform companion app for calibration and
 live sensor monitoring.
 
+The companion's **Live Data > Charts** view discovers axes and buttons from
+the controller stream, showing gauges, traces, button indicators, and an XY plot
+without a hardcoded control layout.
+
 ## Repository Layout
 
 - [`firmware/`](firmware/README.md) – MicroPython firmware for the
@@ -15,8 +19,10 @@ live sensor monitoring.
 
 ## Quick Start
 
-**Firmware** – copy the contents of `firmware/` to a Pico 2 running
-MicroPython (see [firmware/README.md](firmware/README.md)).
+**Firmware** – use [`scripts/flash_dev.py`](scripts/flash_dev.py) to deploy to a
+Pico 2 running MicroPython. The script identifies development controllers by
+USB manufacturer/product strings and supports selecting a board by serial
+number (see [firmware/README.md](firmware/README.md)).
 
 **Companion app**:
 
@@ -27,9 +33,15 @@ pip install -e .
 horse-companion
 ```
 
+For Windows/Linux development setup and standalone distribution builds, see
+the [companion instructions](companion/README.md).
+
 ## How They Talk
 
 The firmware exposes a newline-delimited JSON protocol over the USB
 CDC serial port (see `firmware/controller/comms.py`), which the
 companion app uses for calibration and live data streaming. Gameplay
-input is reported separately as a USB HID gamepad.
+input is reported separately as a USB HID gamepad on the same composite USB
+device (two axes and three buttons, with onboard BOOTSEL as button 1).
+Windows uses generic HID/DirectInput, not
+Xbox/XInput; Linux uses its standard HID input driver.

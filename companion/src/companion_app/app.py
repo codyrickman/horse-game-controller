@@ -1,11 +1,17 @@
 """Main application window (Tkinter, runs on Windows and Linux)."""
 
+import logging
 import tkinter as tk
 from tkinter import ttk
+
+import serial
 
 from companion_app.calibration import CalibrationPanel
 from companion_app.live_view import LiveViewPanel
 from companion_app.serial_link import SerialLink
+
+POLL_INTERVAL_MS = 50
+LOGGER = logging.getLogger(__name__)
 
 
 class App:
@@ -17,18 +23,24 @@ class App:
         self.root = tk.Tk()
         self.root.title("Horse Game Controller Companion")
         self.root.geometry("640x480")
+        self.status = tk.StringVar(value="Disconnected")
+        self._connection_active = False
+        self._device_error: str | None = None
 
         self._build_toolbar()
 
         notebook = ttk.Notebook(self.root)
         notebook.pack(fill=tk.BOTH, expand=True)
-        notebook.add(LiveViewPanel(notebook, self.link), text="Live Data")
-        notebook.add(CalibrationPanel(notebook, self.link), text="Calibration")
+        self.live = LiveViewPanel(notebook, self.link)
+        self.calibration = CalibrationPanel(notebook, self.link)
+        notebook.add(self.live, text="Live Data")
+        notebook.add(self.calibration, text="Calibration")
 
-        self.status = tk.StringVar(value="Disconnected")
         ttk.Label(self.root, textvariable=self.status, anchor=tk.W).pack(
             fill=tk.X, side=tk.BOTTOM
         )
+        self.root.protocol("WM_DELETE_WINDOW", self._close)
+        self._poll_timer = self.root.after(POLL_INTERVAL_MS, self._poll)
 
     def _build_toolbar(self) -> None:
         bar = ttk.Frame(self.root)
@@ -52,21 +64,96 @@ class App:
         self._refresh_ports()
 
     def _refresh_ports(self) -> None:
-        ports = self.link.list_ports()
+        try:
+            ports = self.link.list_ports()
+        except OSError as error:
+            LOGGER.exception("Serial device discovery failed")
+            self.status.set("Serial device discovery failed: " + str(error))
+            return
         self.port_combo["values"] = ports
-        if ports and not self.port_var.get():
-            self.port_var.set(ports[0])
+        if not self._connection_active:
+            if self.port_var.get() not in ports:
+                self.port_var.set(ports[0] if len(ports) == 1 else "")
+            self.status.set(
+                "Select a controller." if ports
+                else "No matching controller found. Refresh or enter its port manually."
+            )
 
     def _connect(self) -> None:
-        if self.link.connect(self.port_var.get()):
-            self.status.set(f"Connected to {self.port_var.get()}")
-        else:
-            self.status.set("Connection failed")
+        port = self.port_var.get().strip()
+        if not port:
+            self.status.set("Select a controller port first.")
+            return
+        if self.link.connected:
+            self._disconnect()
+        self.live.reset()
+        self.calibration.reset()
+        self._connection_active = False
+        self._device_error = None
+        if not self.link.connect(port):
+            self.status.set(self.link.last_error or "Connection failed.")
+            return
+        self._connection_active = True
+        self.live.reset(connected=True)
+        if not self.live.set_streaming(True):
+            self._connection_error(self.link.last_error or "Could not start streaming.")
+            return
+        self.status.set(f"Connected to {port}; waiting for controller data.")
 
     def _disconnect(self) -> None:
+        error = None
+        if self.link.connected and not self.link.send({"cmd": "stream", "enable": False}):
+            error = self.link.last_error
         self.link.disconnect()
-        self.status.set("Disconnected")
+        self._connection_active = False
+        self._device_error = None
+        self.live.reset()
+        self.calibration.reset()
+        self.status.set("Disconnected." if error is None else "Disconnected: " + error)
+
+    def _connection_error(self, error: str) -> None:
+        LOGGER.error("Controller connection failed: %s", error)
+        self.link.disconnect()
+        self._connection_active = False
+        self.live.reset()
+        self.calibration.reset()
+        self.status.set(error)
+
+    def _poll(self) -> None:
+        try:
+            if self.link.connected:
+                latest = None
+                for msg in self.link.read_messages():
+                    self.calibration.handle_message(msg)
+                    if "raw" in msg:
+                        raw, cal = msg["raw"], msg.get("cal", {})
+                        if not isinstance(raw, dict) or not isinstance(cal, dict):
+                            raise ValueError("Controller raw/cal fields must be JSON objects.")
+                        latest = (raw, cal)
+                    if msg.get("ok") is False:
+                        self._device_error = "Controller error: " + str(msg.get("error", "Command failed"))
+                        LOGGER.error(self._device_error)
+                        self.status.set(self._device_error)
+                if latest is not None:
+                    self.live.update_snapshot(*latest)
+                    self.status.set(
+                        self._device_error or f"Connected to {self.port_var.get()}; receiving data."
+                    )
+            elif self._connection_active:
+                self._connection_error(self.link.last_error or "Controller disconnected.")
+        except (serial.SerialException, OSError, ValueError) as error:
+            self._connection_error(str(error))
+        self._poll_timer = self.root.after(POLL_INTERVAL_MS, self._poll)
+
+    def _close(self) -> None:
+        self.root.after_cancel(self._poll_timer)
+        self._disconnect()
+        self.root.destroy()
 
     def run(self) -> None:
-        self.root.mainloop()
-        self.link.disconnect()
+        try:
+            self.root.mainloop()
+        finally:
+            if self.link.connected:
+                self.link.send({"cmd": "stream", "enable": False})
+            self.link.disconnect()

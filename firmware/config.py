@@ -1,5 +1,8 @@
 """Firmware configuration constants."""
 
+USB_MANUFACTURER = "Creative Mind Studios"
+USB_PRODUCT = "Horse Game Controller V1"
+
 # Main loop tick, in milliseconds.
 LOOP_INTERVAL_MS = 10
 

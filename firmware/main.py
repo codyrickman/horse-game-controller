@@ -4,7 +4,7 @@ import time
 
 from controller.calibration import Calibration
 from controller.comms import CompanionLink
-from controller.hid_report import HidReporter
+from controller.hid_report import get_reporter
 from controller.sensors import Sensors
 import config
 
@@ -12,7 +12,7 @@ import config
 def main() -> None:
     sensors = Sensors()
     calibration = Calibration.load(config.CALIBRATION_FILE)
-    reporter = HidReporter()
+    reporter = get_reporter()
     link = CompanionLink()
 
     print("horse-game-controller firmware started")
