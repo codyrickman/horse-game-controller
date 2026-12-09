@@ -9,6 +9,8 @@ import config
 import json
 import time
 
+FORCE_THRESHOLD = 1638  # Approximately 5% of a calibrated half-axis.
+
 
 class HX711:
     """Nonblocking channel A, gain 128 load-cell reader."""
@@ -81,23 +83,30 @@ class Sensors:
 
             self._bootsel_button = bootsel_button
             reins = calibration.rein_calibration() if calibration is not None else None
-            self._hx711 = self._make_rein(
+            stirrup = calibration.stirrup_calibration() if calibration is not None else None
+            self._hx711 = self._make_load_cell(
                 config.PIN_HX711_DT, config.PIN_HX711_SCK,
                 config.HX711_FULL_SCALE_COUNTS, config.HX711_DIRECTION,
                 reins["right"] if reins else None,
             )
-            self._hx711_2 = self._make_rein(
+            self._hx711_2 = self._make_load_cell(
                 config.PIN_HX711_2_DT, config.PIN_HX711_2_SCK,
                 config.HX711_2_FULL_SCALE_COUNTS, config.HX711_2_DIRECTION,
                 reins["left"] if reins else None,
             )
-            self._adc_y = ADC(config.PIN_ADC_Y)
+            self._hx711_3 = self._make_load_cell(
+                config.PIN_HX711_3_DT, config.PIN_HX711_3_SCK,
+                config.HX711_3_FULL_SCALE_COUNTS, config.HX711_3_DIRECTION,
+                stirrup,
+            )
+            self._y_milli = 32768 * 1000
+            self._last_y_at = time.ticks_ms()
         else:
-            self._hx711 = self._hx711_2 = self._adc_y = None
+            self._hx711 = self._hx711_2 = self._hx711_3 = None
             self._bootsel_button = None
 
     @staticmethod
-    def _make_rein(dt, sck, span, direction, calibration):
+    def _make_load_cell(dt, sck, span, direction, calibration):
         if calibration is None:
             return HX711(dt, sck, span, direction)
         difference = calibration["medium"] - calibration["zero"]
@@ -112,6 +121,11 @@ class Sensors:
             return None
         return {"left": left, "right": right}
 
+    def stirrup_reading(self):
+        if self._hx711_3 is None:
+            return None
+        return self._hx711_3.sample
+
     def read(self) -> dict:
         """Return a snapshot of raw sensor values."""
         if self._hx711 is None:
@@ -120,10 +134,25 @@ class Sensors:
                 "button_a": False, "button_b": False,
             }
         assert self._bootsel_button is not None
-        x = 32768 + self._hx711.read() - self._hx711_2.read()
+        right = self._hx711.read()
+        left = self._hx711_2.read()
+        stirrup = self._hx711_3.read()
+        x = 32768 + right - left
+        both_pulled = max(0, min(left, right) - FORCE_THRESHOLD)
+        stirrup_force = max(0, min(stirrup, 32768) - FORCE_THRESHOLD)
+        stirrup_force = stirrup_force * 32768 // (32768 - FORCE_THRESHOLD)
+        force = stirrup_force - min(both_pulled, 32768)
+        now = time.ticks_ms()
+        elapsed = max(0, time.ticks_diff(now, self._last_y_at))
+        self._last_y_at = now
+        movement = abs(force) * config.Y_AXIS_RATE_PER_SECOND * elapsed // 32768
+        self._y_milli = max(
+            0, min(65535 * 1000, self._y_milli + (movement if force >= 0 else -movement))
+        )
+
         return {
             "x": max(0, min(65535, x)),
-            "y": self._adc_y.read_u16(),
+            "y": self._y_milli // 1000,
             "button_bootsel": bool(self._bootsel_button()),
             "button_a": False,
             "button_b": False,

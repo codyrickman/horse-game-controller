@@ -115,9 +115,25 @@ Both sensors must be ready for every capture. If a capture or save fails, the
 app reports the error and allows a retry; **Start Over** discards the current
 unsaved captures.
 
-The advanced JSON editor is separate from this workflow. Its legacy write
-command changes the in-memory calibration data only; use the rein wizard to
-persist and apply rein calibration.
+## Calibrate the left stirrup
+
+Connect the controller and use **Left stirrup calibration** in the
+**Calibration** tab:
+
+1. Release the stirrup, hold it steady for one second, and select
+   **Capture Neutral**.
+2. Apply medium force, hold it steady for one second, and select
+   **Capture Medium**.
+3. Select **Save and Restart**, then reconnect after the controller restarts.
+
+Calibration determines the sensor's polarity and persists across resets and
+firmware flashes. Holding the stirrup increases Y over time; pulling both
+reins decreases it. Releasing the controls holds Y at its last value, and
+the first 5% of calibrated stirrup force is ignored to limit noise drift.
+
+The advanced JSON editor is separate from these workflows. Its legacy write
+command changes the in-memory calibration data only; use the wizards to
+persist and apply load-cell calibration.
 
 ## Set axis deadzones
 
@@ -132,9 +148,9 @@ when paused they retain the last readings.
 Select **Save Deadzones** to write both settings to the controller. They apply
 immediately without a restart and persist across resets and firmware flashes.
 Values inside the region map to center (32768), while each remaining half-axis
-is rescaled to retain full travel. Both axes assume a center of 32768; the Y
-input must physically rest near that value. A saved deadzone also changes the
-output produced by a medium-force rein calibration.
+is rescaled to retain full travel. Both axes use center 32768; Y starts there
+but holds its last position after the controls are released. A saved deadzone
+also changes the output produced by a medium-force rein calibration.
 
 ## Build for distribution
 

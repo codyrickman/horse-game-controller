@@ -24,6 +24,9 @@ class CalibrationPanel(ttk.Frame):
         self._request_id = 0
         self._rein_stage = 0
         self._rein_values: dict = {}
+        self._stirrup_stage = 0
+        self._stirrup_values: dict = {}
+        self._restart_kind = "rein"
 
         wizard = ttk.LabelFrame(self, text="Rein calibration")
         wizard.pack(fill=tk.X, padx=4, pady=4)
@@ -37,6 +40,20 @@ class CalibrationPanel(ttk.Frame):
         self.rein_restart.pack(side=tk.LEFT)
         self._update_rein_prompt()
 
+        stirrup = ttk.LabelFrame(self, text="Left stirrup calibration")
+        stirrup.pack(fill=tk.X, padx=4, pady=4)
+        self.stirrup_prompt = ttk.Label(stirrup, wraplength=590)
+        self.stirrup_prompt.pack(fill=tk.X, padx=4, pady=4)
+        stirrup_buttons = ttk.Frame(stirrup)
+        stirrup_buttons.pack(fill=tk.X, padx=4, pady=(0, 4))
+        self.stirrup_button = ttk.Button(stirrup_buttons, command=self._stirrup_action)
+        self.stirrup_button.pack(side=tk.LEFT, padx=(0, 4))
+        self.stirrup_restart = ttk.Button(
+            stirrup_buttons, text="Start Over", command=self._reset_stirrup
+        )
+        self.stirrup_restart.pack(side=tk.LEFT)
+        self._update_stirrup_prompt()
+
         controls = ttk.LabelFrame(self, text="Advanced calibration JSON")
         controls.pack(fill=tk.X, pady=4)
         ttk.Button(controls, text="Read from Device", command=self._read).pack(
@@ -46,7 +63,7 @@ class CalibrationPanel(ttk.Frame):
             side=tk.LEFT, padx=4
         )
 
-        self.editor = tk.Text(self, height=7)
+        self.editor = tk.Text(self, height=4)
         self.editor.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
         self.status = ttk.Label(self, text="")
         self.status.pack(fill=tk.X, padx=4, pady=4)
@@ -70,7 +87,10 @@ class CalibrationPanel(ttk.Frame):
     def handle_message(self, msg: dict) -> None:
         if msg.get("cmd") in ("get_deadzones", "save_deadzones"):
             return
-        if msg.get("cmd") in ("capture_reins", "save_reins", "reset_controller"):
+        if msg.get("cmd") in (
+            "capture_reins", "save_reins", "capture_stirrup", "save_stirrup",
+            "reset_controller",
+        ):
             self._handle_rein_message(msg)
             return
         if self._read_timeout is None or ("calibration" not in msg and msg.get("ok") is not False):
@@ -96,6 +116,7 @@ class CalibrationPanel(ttk.Frame):
         self.editor.delete("1.0", tk.END)
         self.status.configure(text="")
         self._reset_reins()
+        self._reset_stirrup()
 
     def _reset_reins(self) -> None:
         if self._rein_timeout is not None:
@@ -133,6 +154,36 @@ class CalibrationPanel(ttk.Frame):
         else:
             self._send_rein_command("save_reins", self._rein_values)
 
+    def _reset_stirrup(self) -> None:
+        self._stirrup_stage = 0
+        self._stirrup_values = {}
+        self.status.configure(text="")
+        self._update_stirrup_prompt()
+
+    def _update_stirrup_prompt(self) -> None:
+        prompts = (
+            ("1. Release the left stirrup, hold steady for one second, then capture.",
+             "Capture Neutral"),
+            ("2. Apply medium force to the left stirrup, hold steady for one second, then capture.",
+             "Capture Medium"),
+            ("3. Save the readings and restart the controller. Reconnect after it restarts.",
+             "Save and Restart"),
+        )
+        prompt, button = prompts[self._stirrup_stage]
+        self.stirrup_prompt.configure(text=prompt)
+        self.stirrup_button.configure(
+            text=button, state=tk.DISABLED if self._rein_pending else tk.NORMAL
+        )
+        self.stirrup_restart.configure(state=tk.DISABLED if self._rein_pending else tk.NORMAL)
+
+    def _stirrup_action(self) -> None:
+        if self._rein_pending is not None:
+            return
+        if self._stirrup_stage < 2:
+            self._send_rein_command("capture_stirrup")
+        else:
+            self._send_rein_command("save_stirrup", self._stirrup_values)
+
     def _send_rein_command(self, command: str, data: dict | None = None) -> bool:
         self._request_id += 1
         message: dict = {"cmd": command, "id": self._request_id}
@@ -143,15 +194,17 @@ class CalibrationPanel(ttk.Frame):
         self._rein_pending = (command, self._request_id)
         self._rein_timeout = self.after(2000, self._rein_failed)
         self._update_rein_prompt()
+        self._update_stirrup_prompt()
         return True
 
-    def _rein_failed(self, error: str | None = None) -> None:
-        command = self._rein_pending[0] if self._rein_pending else ""
+    def _rein_failed(self, error: str | None = None, command: str | None = None) -> None:
+        command = command or (self._rein_pending[0] if self._rein_pending else "")
         if self._rein_timeout is not None:
             self.after_cancel(self._rein_timeout)
         self._rein_timeout = None
         self._rein_pending = None
         self._update_rein_prompt()
+        self._update_stirrup_prompt()
         if error is None:
             error = (
                 "The controller did not respond. If it restarted, reconnect manually."
@@ -159,7 +212,10 @@ class CalibrationPanel(ttk.Frame):
                 else "The controller did not respond. Check the connection and retry."
             )
         self.status.configure(text=error)
-        messagebox.showerror("Rein calibration", error)
+        title = "Stirrup calibration" if command.endswith("stirrup") or (
+            command == "reset_controller" and self._restart_kind == "stirrup"
+        ) else "Rein calibration"
+        messagebox.showerror(title, error)
 
     def _handle_rein_message(self, msg: dict) -> None:
         if self._rein_pending != (msg.get("cmd"), msg.get("id")):
@@ -198,13 +254,33 @@ class CalibrationPanel(ttk.Frame):
             self._rein_stage += 1
             self.status.configure(text=captured)
             self._update_rein_prompt()
-        elif command == "save_reins":
+            self._update_stirrup_prompt()
+        elif command == "capture_stirrup":
+            reading = msg.get("reading")
+            if type(reading) is not int or not -8388608 <= reading <= 8388607:
+                self._rein_failed("Controller returned an invalid stirrup reading.", command)
+                return
+            if self._stirrup_stage == 0:
+                self._stirrup_values = {"zero": reading}
+            else:
+                if reading == self._stirrup_values["zero"]:
+                    self._rein_failed("No change detected on the left stirrup. Try again.", command)
+                    return
+                self._stirrup_values["medium"] = reading
+            self._stirrup_stage += 1
+            self.status.configure(text="Left stirrup reading: %s" % reading)
+            self._update_rein_prompt()
+            self._update_stirrup_prompt()
+        elif command in ("save_reins", "save_stirrup"):
+            self._restart_kind = "stirrup" if command == "save_stirrup" else "rein"
             self.status.configure(text="Calibration saved; restarting controller...")
             if not self._send_rein_command("reset_controller"):
                 self.status.configure(text="Calibration saved. Restart the controller manually.")
                 self._update_rein_prompt()
+                self._update_stirrup_prompt()
         else:
             self._reset_reins()
+            self._reset_stirrup()
             self.status.configure(text="Calibration saved. Reconnect after the controller restarts.")
             if self._on_restart is not None:
                 self._on_restart()

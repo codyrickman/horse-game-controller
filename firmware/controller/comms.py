@@ -11,6 +11,8 @@ Protocol (newline-delimited JSON):
   {"cmd": "set_calibration", "data": {}}  -> {"ok": true}
   {"cmd": "capture_reins"}                -> signed HX711 readings
   {"cmd": "save_reins", "data": {...}}    -> persist rein calibration
+  {"cmd": "capture_stirrup"}              -> signed left stirrup HX711 reading
+  {"cmd": "save_stirrup", "data": {...}}  -> persist left stirrup calibration
   {"cmd": "get_deadzones"}                -> read axis deadzones
   {"cmd": "save_deadzones", "data": {...}} -> persist axis deadzones
   {"cmd": "reset_controller"}             -> acknowledge and reboot
@@ -91,6 +93,22 @@ class CompanionLink:
         elif cmd == "save_reins":
             try:
                 calibration.save_reins(msg.get("data"), config.CALIBRATION_FILE)
+            except (ValueError, OSError) as error:
+                print(json.dumps({"cmd": cmd, "id": msg.get("id"),
+                                  "ok": False, "error": str(error)}))
+            else:
+                print(json.dumps({"cmd": cmd, "id": msg.get("id"), "ok": True}))
+        elif cmd == "capture_stirrup":
+            reading = sensors.stirrup_reading()
+            if reading is None:
+                print(json.dumps({"cmd": cmd, "id": msg.get("id"), "ok": False,
+                                  "error": "Left stirrup HX711 must be connected and ready."}))
+            else:
+                print(json.dumps({"cmd": cmd, "id": msg.get("id"), "ok": True,
+                                  "reading": reading}))
+        elif cmd == "save_stirrup":
+            try:
+                calibration.save_stirrup(msg.get("data"), config.CALIBRATION_FILE)
             except (ValueError, OSError) as error:
                 print(json.dumps({"cmd": cmd, "id": msg.get("id"),
                                   "ok": False, "error": str(error)}))

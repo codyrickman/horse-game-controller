@@ -159,7 +159,8 @@ class App:
                         LOGGER.error(self._device_error)
                         self.status.set(self._device_error)
                     elif msg.get("ok") is True and msg.get("cmd") in (
-                        "capture_reins", "save_reins", "reset_controller",
+                        "capture_reins", "save_reins", "capture_stirrup",
+                        "save_stirrup", "reset_controller",
                         "get_deadzones", "save_deadzones",
                     ):
                         self._device_error = None

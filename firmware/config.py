@@ -18,8 +18,11 @@ PIN_HX711_2_DT = 4
 PIN_HX711_2_SCK = 5
 HX711_2_FULL_SCALE_COUNTS = 1000000
 HX711_2_DIRECTION = 1
+PIN_HX711_3_DT = 6
+PIN_HX711_3_SCK = 7
+HX711_3_FULL_SCALE_COUNTS = 1000000
+HX711_3_DIRECTION = 1
 HX711_TIMEOUT_MS = 1000
 
-# Y remains a placeholder ADC input. Buttons A/B are disabled while GP2/GP3
-# are used by the HX711.
-PIN_ADC_Y = 27
+# At full force, Y changes by this many 16-bit axis units per second.
+Y_AXIS_RATE_PER_SECOND = 32768

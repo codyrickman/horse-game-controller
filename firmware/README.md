@@ -10,7 +10,7 @@ Raspberry Pi Pico 2 (RP2350).
   reports → service the companion-app serial link.
 - `config.py` – USB identity, pin assignments and tuning constants.
 - `controller/` – firmware modules:
-  - `sensors.py` – HX711 load-cell, ADC, and BOOTSEL acquisition.
+  - `sensors.py` – HX711 load-cell and BOOTSEL acquisition.
   - `calibration.py` – calibration persistence and application.
   - `hid_report.py` – composite USB descriptors, HID requests, and gamepad reports.
   - `comms.py` – newline-delimited JSON protocol for the companion app.
@@ -70,10 +70,11 @@ which would disconnect runtime USB. Use a hard reset or unplug/replug to
 re-enumerate with the configured identity. USB configuration requires a
 MicroPython build with `machine.USBDevice` support.
 
-## Sensor wiring and X-axis setup
+## Sensor wiring and axis setup
 
 Connect the first HX711's DT/DOUT to GP2 and SCK/PD_SCK to GP3; connect the
-second HX711's DT/DOUT to GP4 and SCK/PD_SCK to GP5. Power both boards
+second HX711's DT/DOUT to GP4 and SCK/PD_SCK to GP5. Connect the left
+stirrup HX711's DT/DOUT to GP6 and SCK/PD_SCK to GP7. Power all three boards
 from the Pico's 3.3 V supply and connect their grounds to the Pico's ground;
 connect each load cell to its HX711 according to the board and load-cell
 documentation. Do not feed 5 V logic into the Pico GPIO pins.
@@ -102,12 +103,26 @@ polarity. Reflash after changing these settings. Saved rein calibration
 overrides these span and direction settings. This is a relative axis, not
 a weight measurement.
 
+Calibrate the stirrup separately in the companion's **Calibration** tab by
+capturing released and medium-force readings, then saving and restarting.
+Its zero and polarity are saved alongside the reins. Without saved stirrup
+calibration, the first available sample sets zero; leave it unloaded at
+startup and tune `HX711_3_FULL_SCALE_COUNTS` and `HX711_3_DIRECTION` as needed.
+
+Y starts at 32768 on boot. Holding the stirrup changes Y upward over time;
+pulling both reins changes it downward, using the weaker rein's force.
+Releasing all controls holds the last value. The opposing forces combine and
+Y is limited to 0..65535. The first 5% of calibrated stirrup force is ignored
+to suppress drift; both-rein braking uses the same threshold. At full stirrup
+force, Y changes at `Y_AXIS_RATE_PER_SECOND` axis units per second (32768 by
+default). Rein force and stirrup force vary the rate, not the absolute Y
+position. There is no longer a Y ADC input on GP27.
+
 Reads do not wait for conversions, so each latest value is reused between
-samples. If either HX711 is not ready for one second, its contribution returns
-to zero and a diagnostic identifies its DT pin; the other cell continues to
-affect X. Readings resume with the original zero on recovery.
-Y remains on GP27. Buttons A and B are disabled and always report unpressed:
-their former GP2/GP3 assignments are now used by the HX711.
+samples. If an HX711 is not ready for one second, its contribution returns
+to zero and a diagnostic identifies its DT pin. The last Y position is held
+unless the remaining inputs change it. Readings resume with the original zero
+on recovery. Buttons A and B remain disabled.
 
 ## USB gamepad
 
@@ -118,7 +133,8 @@ The composite device provides both interfaces at once:
   driver or running companion app is required for gameplay.
 
 The gamepad reports `x` and `y` as unsigned 16-bit values (`0..65535`).
-X is centered and scaled from both load cells; Y is the GP27 ADC reading.
+X is centered and scaled from both reins; Y accumulates from stirrup and
+both-rein input.
 The onboard BOOTSEL button (`button_bootsel`) is button 1; `button_a` and
 `button_b` are disabled but retain their positions as buttons 2 and 3.
 Each five-byte report contains little-endian X/Y followed by
@@ -142,10 +158,10 @@ inside it report center, and values outside it are rescaled to the full 16-bit
 range. The saved settings apply immediately and persist across resets.
 The companion stream retains pre-deadzone values in `raw`; `cal` and HID
 reports contain the deadzone-adjusted values. Without saved settings, both
-deadzones are 0 and axis behavior is unchanged. The Y input must rest near
-32768 for a centered deadzone to work as intended.
+deadzones are 0 and axis behavior is unchanged. The Y deadzone is centered
+at 32768, even though Y holds its current position after the controls are released.
 
-General min/center/max calibration for Y is not implemented. The HID sender
+General min/center/max axis calibration is not implemented. The HID sender
 expects integer 16-bit axis values and boolean buttons. The companion's raw
 X value is already centered and scaled from the HX711 readings.
 
@@ -163,7 +179,7 @@ Do not use a raw-REPL soft reset to test enumeration: it clears runtime USB and
 may skip `boot.py`. The build must include `machine.USBDevice.BUILTIN_CDC`.
 
 - **Windows:** run `joy.cpl`, open the controller's Properties/Test page, and
-  load each cell separately and together, move the Y axis, and press BOOTSEL.
+  load each rein separately and together, load the stirrup, and press BOOTSEL.
   Device Manager should show a serial
   COM port as well as an HID game controller. Generic HID supports
   DirectInput-compatible games; this is not Xbox/XInput emulation. Games may

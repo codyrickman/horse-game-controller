@@ -263,6 +263,71 @@ class ControllerChartWidgetTests(unittest.TestCase):
             panel.reset()
             panel.destroy()
 
+    def test_stirrup_calibration_captures_saves_and_restarts(self):
+        link = Mock()
+        link.connected = True
+        link.send.return_value = True
+        on_restart = Mock()
+        panel = CalibrationPanel(self.root, link, on_restart)
+        try:
+            panel._stirrup_action()
+            self.assertEqual(link.send.call_args.args[0], {"cmd": "capture_stirrup", "id": 1})
+            self.assertEqual(str(panel.rein_button["state"]), "disabled")
+            panel.handle_message({"cmd": "capture_stirrup", "id": 99,
+                                  "ok": True, "reading": 99})
+            self.assertEqual(panel._stirrup_stage, 0)
+            panel.handle_message({"cmd": "capture_stirrup", "id": 1,
+                                  "ok": True, "reading": 500})
+            panel._stirrup_action()
+            panel.handle_message({"cmd": "capture_stirrup", "id": 2,
+                                  "ok": True, "reading": -500})
+            panel._stirrup_action()
+            self.assertEqual(link.send.call_args.args[0], {
+                "cmd": "save_stirrup", "id": 3,
+                "data": {"zero": 500, "medium": -500},
+            })
+            panel.handle_message({"cmd": "save_stirrup", "id": 3, "ok": True})
+            self.assertEqual(link.send.call_args.args[0], {"cmd": "reset_controller", "id": 4})
+            panel.handle_message({"cmd": "reset_controller", "id": 4, "ok": True})
+            on_restart.assert_called_once_with()
+            self.assertEqual(panel._stirrup_stage, 0)
+        finally:
+            panel.reset()
+            panel.destroy()
+
+    def test_stirrup_calibration_rejects_missing_no_change_and_failed_save(self):
+        link = Mock()
+        link.connected = True
+        link.send.return_value = True
+        panel = CalibrationPanel(self.root, link)
+        try:
+            with patch("companion_app.calibration.messagebox.showerror") as error:
+                panel._stirrup_action()
+                panel.handle_message({"cmd": "capture_stirrup", "id": 1,
+                                      "ok": False, "error": "Sensor not ready"})
+                self.assertEqual(panel._stirrup_stage, 0)
+                self.assertEqual(error.call_args.args[0], "Stirrup calibration")
+                panel._stirrup_action()
+                panel.handle_message({"cmd": "capture_stirrup", "id": 2,
+                                      "ok": True, "reading": 100})
+                panel._stirrup_action()
+                panel.handle_message({"cmd": "capture_stirrup", "id": 3,
+                                      "ok": True, "reading": 100})
+                self.assertEqual(panel._stirrup_stage, 1)
+                self.assertIn("No change", error.call_args.args[1])
+                panel._stirrup_action()
+                panel.handle_message({"cmd": "capture_stirrup", "id": 4,
+                                      "ok": True, "reading": 300})
+                panel._stirrup_action()
+                panel.handle_message({"cmd": "save_stirrup", "id": 5,
+                                      "ok": False, "error": "disk full"})
+                self.assertEqual(panel._stirrup_stage, 2)
+                self.assertEqual(error.call_args.args[0], "Stirrup calibration")
+                self.assertEqual(link.send.call_args.args[0]["cmd"], "save_stirrup")
+        finally:
+            panel.reset()
+            panel.destroy()
+
     def test_rein_capture_timeout_ignores_late_response(self):
         link = Mock()
         link.connected = True

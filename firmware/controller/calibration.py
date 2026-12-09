@@ -28,21 +28,24 @@ class Calibration:
         os.rename(temporary, path)
 
     @staticmethod
-    def validate_reins(data: dict) -> dict:
+    def validate_load_cell(values: object, label: str) -> dict:
+        if not isinstance(values, dict):
+            raise ValueError("Missing %s calibration" % label)
+        zero, medium = values.get("zero"), values.get("medium")
+        for value in (zero, medium):
+            if type(value) is not int or not -8388608 <= value <= 8388607:
+                raise ValueError("%s readings must be signed 24-bit integers" % label)
+        if zero == medium:
+            raise ValueError("%s medium reading must differ from zero" % label)
+        return {"zero": zero, "medium": medium}
+
+    @classmethod
+    def validate_reins(cls, data: dict) -> dict:
         if not isinstance(data, dict):
             raise ValueError("Rein calibration must be an object")
         result = {}
         for side in ("left", "right"):
-            values = data.get(side)
-            if not isinstance(values, dict):
-                raise ValueError("Missing %s rein calibration" % side)
-            zero, medium = values.get("zero"), values.get("medium")
-            for value in (zero, medium):
-                if type(value) is not int or not -8388608 <= value <= 8388607:
-                    raise ValueError("%s rein readings must be signed 24-bit integers" % side)
-            if zero == medium:
-                raise ValueError("%s rein medium reading must differ from zero" % side)
-            result[side] = {"zero": zero, "medium": medium}
+            result[side] = cls.validate_load_cell(data.get(side), "%s rein" % side)
         return result
 
     def rein_calibration(self):
@@ -56,6 +59,26 @@ class Calibration:
         candidate["reins"] = reins
         updated = Calibration(candidate)
         updated.save(path)
+        self.data = candidate
+
+    def stirrup_calibration(self):
+        if "stirrups" not in self.data:
+            return None
+        stirrups = self.data["stirrups"]
+        if not isinstance(stirrups, dict):
+            raise ValueError("Stirrup calibration must be an object")
+        return self.validate_load_cell(stirrups.get("left"), "left stirrup")
+
+    def save_stirrup(self, data: object, path: str) -> None:
+        left = self.validate_load_cell(data, "left stirrup")
+        candidate = dict(self.data)
+        existing = candidate.get("stirrups", {})
+        if not isinstance(existing, dict):
+            raise ValueError("Stirrup calibration must be an object")
+        stirrups = dict(existing)
+        stirrups["left"] = left
+        candidate["stirrups"] = stirrups
+        Calibration(candidate).save(path)
         self.data = candidate
 
     @staticmethod
