@@ -95,6 +95,47 @@ UI tick, and routes calibration replies separately. Calibration reads remain
 asynchronous while streaming. Serial/protocol errors appear in the status bar,
 and disconnected devices clear stale values.
 
+## Calibrate the reins
+
+Flash the current firmware, connect the controller, and open **Calibration**:
+
+1. Release both reins, hold them still for at least one second, and select
+   **Capture Neutral**.
+2. Apply medium force to the left rein (HX711 on GP4/GP5) only, hold it steady
+   for at least one second, and select **Capture Left**.
+3. Apply medium force to the right rein (HX711 on GP2/GP3) only, hold it
+   steady for at least one second, and select **Capture Right**.
+4. Select **Save and Restart**. The app saves the readings on the controller
+   and reboots it; reconnect after the controller reappears.
+
+The captured medium force maps to half of the available X-axis deflection in
+each direction. Equal opposing forces cancel. Calibration determines each
+sensor's polarity and persists across controller resets and firmware flashes.
+Both sensors must be ready for every capture. If a capture or save fails, the
+app reports the error and allows a retry; **Start Over** discards the current
+unsaved captures.
+
+The advanced JSON editor is separate from this workflow. Its legacy write
+command changes the in-memory calibration data only; use the rein wizard to
+persist and apply rein calibration.
+
+## Set axis deadzones
+
+Flash the current firmware, connect the controller, and open **Deadzones**.
+The saved X and Y settings load automatically; use **Reload** to discard
+unsaved edits. Adjust each slider from 0 to 99% of that axis's travel from
+center. The shaded region shows the proposed deadzone, the blue marker shows
+the latest raw input, and the orange marker shows the controller's current
+output using its saved setting. Markers update while streaming is enabled;
+when paused they retain the last readings.
+
+Select **Save Deadzones** to write both settings to the controller. They apply
+immediately without a restart and persist across resets and firmware flashes.
+Values inside the region map to center (32768), while each remaining half-axis
+is rescaled to retain full travel. Both axes assume a center of 32768; the Y
+input must physically rest near that value. A saved deadzone also changes the
+output produced by a medium-force rein calibration.
+
 ## Build for distribution
 
 ### Standalone applications (no Python installation required)
@@ -172,6 +213,7 @@ installation. Building a wheel does not create a Windows or Linux executable.
 - `src/companion_app/live_view.py` – live sensor data tab.
 - `src/companion_app/charts.py` – dynamically discovered controller charts.
 - `src/companion_app/calibration.py` – calibration read/edit/write tab.
+- `src/companion_app/deadzone.py` – visual X/Y deadzone settings.
 
 ## Controller charts
 
@@ -198,5 +240,5 @@ Ranges are observed sample minima/maxima, not device-specified calibration
 limits. Move axes through their full travel; the XY crosshair marks the
 observed-range midpoint, not a measured neutral/dead zone. Raw and calibrated
 traces are independently scaled and retain their original numeric units.
-The current firmware's calibration mapping is a stub, so raw/calibrated charts
-will match until real scaling is implemented.
+The calibrated values include the controller's saved deadzones; raw values
+remain unchanged.

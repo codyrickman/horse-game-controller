@@ -7,6 +7,7 @@ from tkinter import ttk
 import serial
 
 from companion_app.calibration import CalibrationPanel
+from companion_app.deadzone import DeadzonePanel
 from companion_app.live_view import LiveViewPanel
 from companion_app.serial_link import SerialLink
 
@@ -26,15 +27,18 @@ class App:
         self.status = tk.StringVar(value="Disconnected")
         self._connection_active = False
         self._device_error: str | None = None
+        self._sensor_errors: dict[int, str] = {}
 
         self._build_toolbar()
 
         notebook = ttk.Notebook(self.root)
         notebook.pack(fill=tk.BOTH, expand=True)
         self.live = LiveViewPanel(notebook, self.link)
-        self.calibration = CalibrationPanel(notebook, self.link)
+        self.calibration = CalibrationPanel(notebook, self.link, self._controller_restarting)
+        self.deadzone = DeadzonePanel(notebook, self.link)
         notebook.add(self.live, text="Live Data")
         notebook.add(self.calibration, text="Calibration")
+        notebook.add(self.deadzone, text="Deadzones")
 
         ttk.Label(self.root, textvariable=self.status, anchor=tk.W).pack(
             fill=tk.X, side=tk.BOTTOM
@@ -88,8 +92,10 @@ class App:
             self._disconnect()
         self.live.reset()
         self.calibration.reset()
+        self.deadzone.reset()
         self._connection_active = False
         self._device_error = None
+        self._sensor_errors.clear()
         if not self.link.connect(port):
             self.status.set(self.link.last_error or "Connection failed.")
             return
@@ -98,6 +104,7 @@ class App:
         if not self.live.set_streaming(True):
             self._connection_error(self.link.last_error or "Could not start streaming.")
             return
+        self.deadzone.load()
         self.status.set(f"Connected to {port}; waiting for controller data.")
 
     def _disconnect(self) -> None:
@@ -107,17 +114,30 @@ class App:
         self.link.disconnect()
         self._connection_active = False
         self._device_error = None
+        self._sensor_errors.clear()
         self.live.reset()
         self.calibration.reset()
+        self.deadzone.reset()
         self.status.set("Disconnected." if error is None else "Disconnected: " + error)
 
     def _connection_error(self, error: str) -> None:
         LOGGER.error("Controller connection failed: %s", error)
         self.link.disconnect()
         self._connection_active = False
+        self._sensor_errors.clear()
         self.live.reset()
         self.calibration.reset()
+        self.deadzone.reset()
         self.status.set(error)
+
+    def _controller_restarting(self) -> None:
+        self.link.disconnect()
+        self._connection_active = False
+        self._device_error = None
+        self._sensor_errors.clear()
+        self.live.reset()
+        self.deadzone.reset()
+        self.status.set("Controller restarting; reconnect when ready.")
 
     def _poll(self) -> None:
         try:
@@ -125,6 +145,10 @@ class App:
                 latest = None
                 for msg in self.link.read_messages():
                     self.calibration.handle_message(msg)
+                    self.deadzone.handle_message(msg)
+                    if not self._connection_active:
+                        latest = None
+                        break
                     if "raw" in msg:
                         raw, cal = msg["raw"], msg.get("cal", {})
                         if not isinstance(raw, dict) or not isinstance(cal, dict):
@@ -134,10 +158,28 @@ class App:
                         self._device_error = "Controller error: " + str(msg.get("error", "Command failed"))
                         LOGGER.error(self._device_error)
                         self.status.set(self._device_error)
+                    elif msg.get("ok") is True and msg.get("cmd") in (
+                        "capture_reins", "save_reins", "reset_controller",
+                        "get_deadzones", "save_deadzones",
+                    ):
+                        self._device_error = None
+                    if msg.get("event") == "sensor_error" and isinstance(msg.get("pin"), int):
+                        error = str(msg.get("error", "Sensor error"))
+                        self._sensor_errors[msg["pin"]] = error
+                        LOGGER.error(error)
+                        self.status.set(error)
+                    elif msg.get("event") == "sensor_ready" and isinstance(msg.get("pin"), int):
+                        self._sensor_errors.pop(msg["pin"], None)
+                        self.status.set(
+                            self._device_error or next(iter(self._sensor_errors.values()),
+                                                       "Controller sensor ready.")
+                        )
                 if latest is not None:
                     self.live.update_snapshot(*latest)
+                    self.deadzone.update_snapshot(*latest)
                     self.status.set(
-                        self._device_error or f"Connected to {self.port_var.get()}; receiving data."
+                        self._device_error or next(iter(self._sensor_errors.values()),
+                                                   f"Connected to {self.port_var.get()}; receiving data.")
                     )
             elif self._connection_active:
                 self._connection_error(self.link.last_error or "Controller disconnected.")

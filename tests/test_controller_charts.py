@@ -12,6 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "companion/src"))
 
 from companion_app.charts import ControllerChartsPanel, ControllerState, HISTORY_LENGTH
 from companion_app.app import App
+from companion_app.calibration import CalibrationPanel
+from companion_app.deadzone import DeadzonePanel
 from companion_app.live_view import LiveViewPanel
 
 
@@ -131,6 +133,8 @@ class ControllerChartWidgetTests(unittest.TestCase):
         calibration = {"x": {"min": 0, "center": 32768, "max": 65535}}
         link.read_messages.return_value = [
             {"ok": True},
+            {"cmd": "get_deadzones", "id": 1, "ok": True,
+             "deadzones": {"x": 10, "y": 5}},
             {"raw": {"x": 12, "button_bootsel": False}, "cal": {"x": 12}},
             {"ok": True, "calibration": calibration},
             {"raw": {"x": 34, "button_bootsel": True}, "cal": {"x": 34}},
@@ -142,13 +146,17 @@ class ControllerChartWidgetTests(unittest.TestCase):
             link.connected = True
             app._connect()
             self.assertTrue(app.live.streaming)
-            link.send.assert_called_with({"cmd": "stream", "enable": True})
+            link.send.assert_any_call({"cmd": "stream", "enable": True})
+            link.send.assert_called_with({"cmd": "get_deadzones", "id": 1})
             app.calibration._read()
             app.root.after_cancel(app._poll_timer)
             app._poll()
             link.read_messages.assert_called_once()
             self.assertEqual(app.live.charts.state.buttons, {"button_bootsel": True})
             self.assertEqual(app.live.charts.state.axes["x"].samples[-1], (34.0, 34.0))
+            self.assertEqual(app.deadzone.values["x"].get(), 10)
+            self.assertEqual(app.deadzone.readings["x"].cget("text"),
+                             "Raw: 34   Controller: 34")
             self.assertEqual(
                 json.loads(app.calibration.editor.get("1.0", tk.END)), calibration
             )
@@ -181,6 +189,214 @@ class ControllerChartWidgetTests(unittest.TestCase):
             self.assertEqual(app.live.tree.get_children(), ())
         finally:
             app._close()
+
+    def test_rein_calibration_captures_saves_and_restarts(self):
+        link = Mock()
+        link.connected = True
+        link.send.return_value = True
+        on_restart = Mock()
+        panel = CalibrationPanel(self.root, link, on_restart)
+        try:
+            panel._rein_action()
+            self.assertEqual(link.send.call_args.args[0], {"cmd": "capture_reins", "id": 1})
+            panel.handle_message({"cmd": "capture_reins", "id": 99, "ok": True,
+                                  "readings": {"left": 1, "right": 2}})
+            self.assertEqual(panel._rein_stage, 0)
+            panel.handle_message({"cmd": "capture_reins", "id": 1, "ok": True,
+                                  "readings": {"left": 100, "right": -100}})
+            panel._rein_action()
+            panel.handle_message({"cmd": "capture_reins", "id": 2, "ok": True,
+                                  "readings": {"left": -400, "right": -100}})
+            panel._rein_action()
+            panel.handle_message({"cmd": "capture_reins", "id": 3, "ok": True,
+                                  "readings": {"left": 100, "right": 900}})
+            self.assertEqual(panel._rein_stage, 3)
+            panel._rein_action()
+            self.assertEqual(link.send.call_args.args[0], {
+                "cmd": "save_reins", "id": 4,
+                "data": {"left": {"zero": 100, "medium": -400},
+                         "right": {"zero": -100, "medium": 900}},
+            })
+            panel.handle_message({"cmd": "save_reins", "id": 4, "ok": True})
+            self.assertEqual(link.send.call_args.args[0], {"cmd": "reset_controller", "id": 5})
+            panel.handle_message({"cmd": "reset_controller", "id": 5, "ok": True})
+            on_restart.assert_called_once_with()
+            self.assertEqual(panel._rein_stage, 0)
+            self.assertIn("Reconnect", panel.status.cget("text"))
+        finally:
+            panel.reset()
+            panel.destroy()
+
+    def test_rein_calibration_rejects_bad_readings_and_save_failure(self):
+        link = Mock()
+        link.connected = True
+        link.send.return_value = True
+        panel = CalibrationPanel(self.root, link)
+        try:
+            with patch("companion_app.calibration.messagebox.showerror") as error:
+                panel._rein_action()
+                panel.handle_message({"cmd": "capture_reins", "id": 1, "ok": False,
+                                      "error": "Sensor not ready"})
+                self.assertEqual(panel._rein_stage, 0)
+                self.assertIn("Sensor not ready", error.call_args.args[1])
+                panel._rein_action()
+                panel.handle_message({"cmd": "capture_reins", "id": 2, "ok": True,
+                                      "readings": {"left": 1, "right": 2}})
+                panel._rein_action()
+                panel.handle_message({"cmd": "capture_reins", "id": 3, "ok": True,
+                                      "readings": {"left": 1, "right": 2}})
+                self.assertEqual(panel._rein_stage, 1)
+                self.assertIn("No change", error.call_args.args[1])
+                panel._rein_action()
+                panel.handle_message({"cmd": "capture_reins", "id": 4, "ok": True,
+                                      "readings": {"left": 5, "right": 2}})
+                panel._rein_action()
+                panel.handle_message({"cmd": "capture_reins", "id": 5, "ok": True,
+                                      "readings": {"left": 1, "right": 7}})
+                panel._rein_action()
+                panel.handle_message({"cmd": "save_reins", "id": 6, "ok": False,
+                                      "error": "disk full"})
+                self.assertEqual(panel._rein_stage, 3)
+                self.assertIn("disk full", error.call_args.args[1])
+                self.assertEqual(link.send.call_args.args[0]["cmd"], "save_reins")
+        finally:
+            panel.reset()
+            panel.destroy()
+
+    def test_rein_capture_timeout_ignores_late_response(self):
+        link = Mock()
+        link.connected = True
+        link.send.return_value = True
+        panel = CalibrationPanel(self.root, link)
+        try:
+            with patch("companion_app.calibration.messagebox.showerror") as error:
+                panel._rein_action()
+                panel._rein_failed()
+                self.assertIn("did not respond", error.call_args.args[1])
+                panel._rein_action()
+                panel.handle_message({"cmd": "capture_reins", "id": 1, "ok": True,
+                                      "readings": {"left": 1, "right": 2}})
+                self.assertEqual(panel._rein_stage, 0)
+                panel.handle_message({"cmd": "capture_reins", "id": 2, "ok": True,
+                                      "readings": {"left": 3, "right": 4}})
+                self.assertEqual(panel._rein_stage, 1)
+        finally:
+            panel.reset()
+            panel.destroy()
+
+    def test_app_displays_sensor_failures_and_disconnects_on_restart(self):
+        link = Mock()
+        link.connected = False
+        link.list_ports.return_value = ["/dev/ttyACM0"]
+        link.connect.return_value = True
+        link.send.return_value = True
+        with patch("companion_app.app.SerialLink", return_value=link):
+            app = App()
+        app.root.withdraw()
+        try:
+            link.connected = True
+            app._connect()
+            link.disconnect.reset_mock()
+            app.root.after_cancel(app._poll_timer)
+            link.read_messages.return_value = [
+                {"event": "sensor_error", "pin": 2, "error": "GP2 failed"},
+                {"event": "sensor_error", "pin": 4, "error": "GP4 failed"},
+                {"event": "sensor_ready", "pin": 2},
+                {"raw": {"x": 32768}, "cal": {"x": 32768}},
+            ]
+            with self.assertLogs("companion_app.app", level="ERROR"):
+                app._poll()
+            self.assertEqual(app.status.get(), "GP4 failed")
+            app._controller_restarting()
+            link.disconnect.assert_called_once_with()
+            self.assertFalse(app._connection_active)
+            self.assertIn("reconnect", app.status.get())
+        finally:
+            link.connected = False
+            app._close()
+
+    def test_deadzone_visual_load_preview_save_and_reload(self):
+        link = Mock()
+        link.connected = True
+        link.send.return_value = True
+        panel = DeadzonePanel(self.root, link)
+        panel.pack(fill=tk.BOTH, expand=True)
+        try:
+            panel.load()
+            self.assertEqual(link.send.call_args.args[0], {"cmd": "get_deadzones", "id": 1})
+            panel.handle_message({"cmd": "get_deadzones", "id": 99, "ok": True,
+                                  "deadzones": {"x": 0, "y": 0}})
+            self.assertFalse(panel._loaded)
+            panel.handle_message({"cmd": "get_deadzones", "id": 1, "ok": True,
+                                  "deadzones": {"x": 10, "y": 20}})
+            self.root.update()
+            self.assertEqual(panel.values["x"].get(), 10)
+            self.assertEqual(panel.values["y"].get(), 20)
+            self.assertEqual(panel.status.cget("text"), "Deadzones loaded.")
+            panel.update_snapshot({"x": 34000, "y": 1000}, {"x": 32768, "y": 0})
+            self.assertEqual(panel.readings["x"].cget("text"),
+                             "Raw: 34000   Controller: 32768")
+            canvas = panel.canvases["x"]
+            items = canvas.find_all()
+            self.assertEqual(canvas.itemcget(items[1], "fill"), "#d9e7f2")
+            self.assertEqual(canvas.itemcget(items[3], "fill"), "#2878b5")
+            self.assertEqual(canvas.itemcget(items[4], "fill"), "#d26b20")
+            shaded_before = canvas.coords(items[1])
+            width = max(canvas.winfo_width() - 8, 24) - 8
+            self.assertAlmostEqual(shaded_before[0], 8 + (32768 - 3276) * width / 65535)
+            self.assertAlmostEqual(shaded_before[2], 8 + (32768 + 3276) * width / 65535)
+            self.assertAlmostEqual(canvas.coords(items[3])[0], 8 + 34000 * width / 65535)
+            panel.sliders["x"].set(25)
+            self.root.update()
+            self.assertIn("Unsaved", panel.status.cget("text"))
+            shaded_after = canvas.coords(canvas.find_all()[1])
+            self.assertLess(shaded_after[0], shaded_before[0])
+            self.assertGreater(shaded_after[2], shaded_before[2])
+            panel.save()
+            self.assertEqual(link.send.call_args.args[0], {
+                "cmd": "save_deadzones", "id": 2, "data": {"x": 25, "y": 20},
+            })
+            self.assertEqual(str(panel.save_button["state"]), "disabled")
+            panel.handle_message({"cmd": "save_deadzones", "id": 2, "ok": True})
+            self.assertIn("saved and applied", panel.status.cget("text"))
+            panel.load()
+            panel.handle_message({"cmd": "get_deadzones", "id": 3, "ok": True,
+                                  "deadzones": {"x": 25, "y": 20}})
+            self.assertEqual(panel.values["x"].get(), 25)
+        finally:
+            panel.reset()
+            panel.destroy()
+
+    def test_deadzone_errors_timeouts_and_disconnect(self):
+        link = Mock()
+        link.connected = True
+        link.send.return_value = True
+        panel = DeadzonePanel(self.root, link)
+        try:
+            panel.load()
+            panel.handle_message({"cmd": "get_deadzones", "id": 1, "ok": True,
+                                  "deadzones": {"x": -1, "y": 0}})
+            self.assertIn("invalid", panel.status.cget("text"))
+            self.assertFalse(panel._loaded)
+            panel.load()
+            panel.handle_message({"cmd": "get_deadzones", "id": 2, "ok": True,
+                                  "deadzones": {"x": 0, "y": 0}})
+            panel.save()
+            panel._failed()
+            self.assertIn("may have succeeded", panel.status.cget("text"))
+            panel.handle_message({"cmd": "save_deadzones", "id": 3, "ok": True})
+            self.assertIn("may have succeeded", panel.status.cget("text"))
+            panel.save()
+            panel.handle_message({"cmd": "save_deadzones", "id": 4, "ok": False,
+                                  "error": "disk full"})
+            self.assertEqual(panel.status.cget("text"), "disk full")
+            link.connected = False
+            panel.reset()
+            self.assertEqual(str(panel.save_button["state"]), "disabled")
+            self.assertEqual(str(panel.load_button["state"]), "disabled")
+        finally:
+            panel.reset()
+            panel.destroy()
 
 
 if __name__ == "__main__":

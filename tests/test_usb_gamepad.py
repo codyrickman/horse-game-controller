@@ -2,10 +2,12 @@
 
 import contextlib
 import io
+import json
 from pathlib import Path
 import runpy
 import struct
 import sys
+import tempfile
 from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
@@ -14,7 +16,7 @@ from unittest.mock import Mock, call, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "firmware"))
 
-from controller import hid_report, sensors
+from controller import calibration, comms, hid_report, sensors
 
 
 def builtin_driver(interface=2, endpoint=3):
@@ -289,7 +291,7 @@ class UsbGamepadTests(unittest.TestCase):
         with (
             patch.object(hid_report, "_reporter", self.reporter),
             patch.dict(namespace["main"].__globals__, {
-                "Sensors": lambda: sensors,
+                "Sensors": lambda loaded: sensors,
                 "Calibration": calibration_type,
                 "CompanionLink": lambda: link,
                 "time": SimpleNamespace(sleep_ms=Mock(side_effect=StopIteration)),
@@ -299,7 +301,7 @@ class UsbGamepadTests(unittest.TestCase):
         ):
             namespace["main"]()
         self.assertEqual(self.usb.submit_xfer.call_args.args[1], struct.pack("<HHB", 100, 200, 2))
-        link.poll.assert_called_once_with(snapshot, snapshot, calibration)
+        link.poll.assert_called_once_with(snapshot, snapshot, calibration, sensors)
 
     def test_sensor_bootsel_press_release_maps_to_button_one(self):
         rp2 = ModuleType("rp2")
@@ -434,8 +436,10 @@ class HX711Tests(unittest.TestCase):
             self.assertEqual(self.reader.read(), 0)
             self.sck.value.assert_not_called()
             self.assertEqual(self.sample(500), 16384)
-        self.assertEqual(output.getvalue().splitlines(), [
-            "HX711 on GP2 not ready; check wiring and power", "HX711 on GP2 ready",
+        self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()], [
+            {"event": "sensor_error", "pin": 2,
+             "error": "HX711 on GP2 not ready; check wiring and power"},
+            {"event": "sensor_ready", "pin": 2},
         ])
 
     def test_two_readers_tare_independently_and_one_can_time_out(self):
@@ -472,6 +476,204 @@ class HX711Tests(unittest.TestCase):
             queue(second_dt, 1000)
             self.assertEqual(device.read()["x"], 16384)
         self.assertIn("HX711 on GP2 not ready", output.getvalue())
+
+    def test_persisted_calibration_sets_independent_zero_and_polarity(self):
+        stored = calibration.Calibration({
+            "reins": {
+                "left": {"zero": 500, "medium": 0},
+                "right": {"zero": -200, "medium": 800},
+            },
+        })
+        second_dt, second_sck = Mock(), Mock()
+        sensors.Pin.side_effect = (self.dt, self.sck, second_dt, second_sck)
+        rp2 = ModuleType("rp2")
+        rp2.bootsel_button = lambda: 0
+        adc = Mock()
+        adc.read_u16.return_value = 1234
+
+        def queue(dt, value):
+            bits = value & 0xFFFFFF
+            dt.value.side_effect = [0] + [
+                (bits >> shift) & 1 for shift in range(23, -1, -1)
+            ]
+
+        with patch.dict(sys.modules, {"rp2": rp2}), patch.object(
+            sensors, "ADC", Mock(return_value=adc)
+        ):
+            device = sensors.Sensors(stored)
+        queue(self.dt, -200)
+        queue(second_dt, 500)
+        self.assertEqual(device.read()["x"], 32768)
+        queue(self.dt, 800)
+        queue(second_dt, 500)
+        self.assertEqual(device.read()["x"], 49152)
+        queue(self.dt, -200)
+        queue(second_dt, 0)
+        self.assertEqual(device.read()["x"], 16384)
+        self.assertEqual(device.rein_readings(), {"left": 0, "right": -200})
+
+
+class ReinProtocolTests(unittest.TestCase):
+    def setUp(self):
+        self.calibration = calibration.Calibration()
+        self.link = comms.CompanionLink.__new__(comms.CompanionLink)
+        self.sensors = Mock()
+        self.data = {
+            "left": {"zero": 500, "medium": -500},
+            "right": {"zero": -100, "medium": 900},
+        }
+
+    def command(self, message):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.link._handle(json.dumps(message), self.calibration, self.sensors)
+        return json.loads(output.getvalue())
+
+    def test_capture_requires_both_sensors_and_returns_tagged_raw_readings(self):
+        self.sensors.rein_readings.return_value = None
+        result = self.command({"cmd": "capture_reins", "id": 3})
+        self.assertEqual((result["cmd"], result["id"], result["ok"]),
+                         ("capture_reins", 3, False))
+        self.sensors.rein_readings.return_value = {"left": -123, "right": 456}
+        self.assertEqual(self.command({"cmd": "capture_reins", "id": 4}), {
+            "cmd": "capture_reins", "id": 4, "ok": True,
+            "readings": {"left": -123, "right": 456},
+        })
+
+    def test_save_validates_persists_and_preserves_existing_calibration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "calibration.json")
+            with patch.object(comms.config, "CALIBRATION_FILE", path):
+                result = self.command({"cmd": "save_reins", "id": 5, "data": self.data})
+                self.assertEqual(result, {"cmd": "save_reins", "id": 5, "ok": True})
+                loaded = calibration.Calibration.load(path)
+                self.assertEqual(loaded.rein_calibration(), self.data)
+                self.assertEqual(loaded.data["y"], self.calibration.data["y"])
+                invalid = {"left": {"zero": 1, "medium": 1}, "right": self.data["right"]}
+                result = self.command({"cmd": "save_reins", "id": 6, "data": invalid})
+                self.assertFalse(result["ok"])
+                self.assertIn("must differ", result["error"])
+                self.assertEqual(calibration.Calibration.load(path).rein_calibration(), self.data)
+                self.assertEqual(self.calibration.rein_calibration(), self.data)
+                replacement = {
+                    "left": {"zero": 10, "medium": 20},
+                    "right": {"zero": 30, "medium": 10},
+                }
+                result = self.command({"cmd": "save_reins", "id": 7, "data": replacement})
+                self.assertTrue(result["ok"])
+                self.assertEqual(calibration.Calibration.load(path).rein_calibration(), replacement)
+
+    def test_rejects_missing_noninteger_and_out_of_range_readings(self):
+        for value in (None, True, 1.5, 8388608, -8388609):
+            with self.subTest(value=value):
+                invalid = {
+                    "left": {"zero": value, "medium": 1},
+                    "right": self.data["right"],
+                }
+                result = self.command({"cmd": "save_reins", "id": 1, "data": invalid})
+                self.assertFalse(result["ok"])
+
+    def test_save_failure_is_reported_without_updating_in_memory_values(self):
+        with patch.object(calibration.Calibration, "save", side_effect=OSError("disk full")):
+            result = self.command({"cmd": "save_reins", "id": 7, "data": self.data})
+        self.assertFalse(result["ok"])
+        self.assertIn("disk full", result["error"])
+        self.assertIsNone(self.calibration.rein_calibration())
+
+    def test_reset_acknowledged_before_reset(self):
+        machine = ModuleType("machine")
+        output = SimpleNamespace(text="")
+
+        def write(text):
+            output.text += text
+
+        output.write = write
+        machine.reset = Mock(side_effect=lambda: self.assertEqual(
+            json.loads(output.text), {"cmd": "reset_controller", "id": 8, "ok": True}
+        ))
+        with (
+            patch.dict(sys.modules, {"machine": machine}),
+            patch.object(sys, "stdout", output),
+            patch.object(comms.time, "sleep_ms", Mock(), create=True) as sleep_ms,
+        ):
+            self.link._handle(json.dumps({"cmd": "reset_controller", "id": 8}),
+                              self.calibration, self.sensors)
+        sleep_ms.assert_called_once_with(250)
+        machine.reset.assert_called_once_with()
+
+
+class DeadzoneTests(unittest.TestCase):
+    def test_deadzone_boundaries_scaling_endpoints_and_independent_axes(self):
+        stored = calibration.Calibration({"deadzones": {"x": 10, "y": 0}})
+        cases = (
+            (0, 0), (16384, 18204), (29492, 32768), (32768, 32768),
+            (36044, 32768), (49151, 47330), (65535, 65535),
+        )
+        for raw_x, expected_x in cases:
+            with self.subTest(raw_x=raw_x):
+                raw = state(x=raw_x, y=1234, bootsel=True)
+                result = stored.apply(raw)
+                self.assertEqual(result["x"], expected_x)
+                self.assertEqual(result["y"], 1234)
+                self.assertTrue(result["button_bootsel"])
+                self.assertEqual(raw["x"], raw_x)
+        stored.data["deadzones"] = {"x": 0, "y": 99}
+        self.assertEqual(stored.apply(state(1234, 0))["y"], 0)
+        self.assertEqual(stored.apply(state(1234, 65535))["y"], 65535)
+        self.assertEqual(stored.apply(state(1234, 32768))["y"], 32768)
+
+    def test_missing_deadzones_preserve_legacy_behavior(self):
+        stored = calibration.Calibration()
+        raw = state(12345, 54321, True)
+        self.assertEqual(stored.deadzones(), {"x": 0, "y": 0})
+        self.assertEqual(stored.apply(raw), raw)
+
+    def test_save_deadzones_validates_persists_and_preserves_reins(self):
+        reins = {"left": {"zero": 10, "medium": 20},
+                 "right": {"zero": 30, "medium": 40}}
+        stored = calibration.Calibration({"reins": reins})
+        link = comms.CompanionLink.__new__(comms.CompanionLink)
+        sensor = Mock()
+
+        def command(message):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                link._handle(json.dumps(message), stored, sensor)
+            return json.loads(output.getvalue())
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "calibration.json")
+            with patch.object(comms.config, "CALIBRATION_FILE", path):
+                self.assertEqual(command({"cmd": "get_deadzones", "id": 1}), {
+                    "cmd": "get_deadzones", "id": 1, "ok": True,
+                    "deadzones": {"x": 0, "y": 0},
+                })
+                self.assertEqual(command({
+                    "cmd": "save_deadzones", "id": 2, "data": {"x": 10, "y": 25},
+                }), {"cmd": "save_deadzones", "id": 2, "ok": True})
+                loaded = calibration.Calibration.load(path)
+                self.assertEqual(loaded.deadzones(), {"x": 10, "y": 25})
+                self.assertEqual(loaded.rein_calibration(), reins)
+                self.assertEqual(stored.apply(state(32768, 32768 + 8191))["y"], 32768)
+                self.assertEqual(
+                    struct.unpack("<HHB", hid_report.pack_report(stored.apply(
+                        state(29492, 40959, bootsel=True)
+                    ))), (32768, 32768, 1),
+                )
+                for bad in (-1, 100, True, 2.5, None):
+                    with self.subTest(value=bad):
+                        result = command({"cmd": "save_deadzones", "id": 3,
+                                          "data": {"x": bad, "y": 0}})
+                        self.assertFalse(result["ok"])
+                        self.assertEqual(stored.deadzones(), {"x": 10, "y": 25})
+                self.assertEqual(calibration.Calibration.load(path).deadzones(),
+                                 {"x": 10, "y": 25})
+                with patch.object(calibration.Calibration, "save", side_effect=OSError("disk full")):
+                    result = command({"cmd": "save_deadzones", "id": 4,
+                                      "data": {"x": 0, "y": 0}})
+                self.assertFalse(result["ok"])
+                self.assertIn("disk full", result["error"])
+                self.assertEqual(stored.deadzones(), {"x": 10, "y": 25})
 
 
 if __name__ == "__main__":

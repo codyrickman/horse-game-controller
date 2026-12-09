@@ -10,8 +10,8 @@ import config
 
 
 def main() -> None:
-    sensors = Sensors()
     calibration = Calibration.load(config.CALIBRATION_FILE)
+    sensors = Sensors(calibration)
     reporter = get_reporter()
     link = CompanionLink()
 
@@ -21,7 +21,7 @@ def main() -> None:
         raw = sensors.read()
         calibrated = calibration.apply(raw)
         reporter.send(calibrated)
-        link.poll(raw, calibrated, calibration)
+        link.poll(raw, calibrated, calibration, sensors)
         time.sleep_ms(config.LOOP_INTERVAL_MS)
 
 

@@ -78,19 +78,29 @@ from the Pico's 3.3 V supply and connect their grounds to the Pico's ground;
 connect each load cell to its HX711 according to the board and load-cell
 documentation. Do not feed 5 V logic into the Pico GPIO pins.
 
-Each HX711's first available channel A, gain 128 sample after startup
-establishes its own zero, so leave both load cells unloaded while powering up
-or resetting. X is centered at 32768 with no load. The first cell contributes
-positively and the second negatively; their contributions are summed and the
-result is clipped to the HID range of 0..65535. Equal contributions cancel.
+Use the companion app's **Calibration** tab to capture neutral, medium left
+rein, and medium right rein readings, then save and restart the controller.
+Each captured medium force maps to half of the corresponding X-axis travel.
+The neutral and medium readings are stored in `calibration.json`, preserved
+across resets and firmware flashes, and used even if a rein is loaded at
+startup. The captured readings also determine each sensor's polarity.
 
-Set `HX711_FULL_SCALE_COUNTS` and `HX711_2_FULL_SCALE_COUNTS` in `config.py`
+Without saved rein calibration, each HX711's first available channel A,
+gain 128 sample after startup establishes its own zero, so leave both load
+cells unloaded while powering up or resetting. X is centered at 32768 with no
+load. The first cell contributes positively and the second negatively; their
+contributions are summed and the result is clipped to the HID range of
+0..65535. Equal contributions cancel.
+
+For the uncalibrated fallback, set `HX711_FULL_SCALE_COUNTS` and
+`HX711_2_FULL_SCALE_COUNTS` in `config.py`
 to each cell's count change at the desired full deflection (default 1,000,000).
 Reduce a span for greater sensitivity or increase it to avoid early saturation.
 If loading a cell does not move X in its intended direction, set its
 `HX711_DIRECTION` or `HX711_2_DIRECTION` to `-1` to reverse its electrical
-polarity. Reflash after changing these settings. This is a relative axis, not
-a weight measurement, and each span must be tuned for its load cell and wiring.
+polarity. Reflash after changing these settings. Saved rein calibration
+overrides these span and direction settings. This is a relative axis, not
+a weight measurement.
 
 Reads do not wait for conversions, so each latest value is reused between
 samples. If either HX711 is not ready for one second, its contribution returns
@@ -126,8 +136,16 @@ serial outside the USB callback and retried. USB resets clear pending transfers.
 The runtime HID interface and endpoint are allocated after the built-in CDC
 resources so their descriptors do not conflict.
 
-The existing calibration mapping still passes raw readings through. Real
-min/center/max scaling is not implemented by this USB change. The HID sender
+The companion's **Deadzones** tab saves independent X/Y neutral regions to
+`calibration.json`. Each is 0..99% of the travel from center 32768; values
+inside it report center, and values outside it are rescaled to the full 16-bit
+range. The saved settings apply immediately and persist across resets.
+The companion stream retains pre-deadzone values in `raw`; `cal` and HID
+reports contain the deadzone-adjusted values. Without saved settings, both
+deadzones are 0 and axis behavior is unchanged. The Y input must rest near
+32768 for a centered deadzone to work as intended.
+
+General min/center/max calibration for Y is not implemented. The HID sender
 expects integer 16-bit axis values and boolean buttons. The companion's raw
 X value is already centered and scaled from the HX711 readings.
 

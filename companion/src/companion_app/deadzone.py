@@ -1,0 +1,203 @@
+"""Visual deadzone settings for the controller's X and Y axes."""
+
+import tkinter as tk
+from tkinter import ttk
+
+from companion_app.serial_link import SerialLink
+
+
+class DeadzonePanel(ttk.Frame):
+    """Preview and persist centered controller deadzones."""
+
+    def __init__(self, parent: tk.Widget, link: SerialLink) -> None:
+        super().__init__(parent)
+        self.link = link
+        self._request_id = 0
+        self._pending: tuple[str, int] | None = None
+        self._timeout: str | None = None
+        self._loaded = False
+        self._updating = False
+        self._raw: dict[str, int] = {}
+        self._cal: dict[str, int] = {}
+        self.values: dict[str, tk.IntVar] = {}
+        self.sliders: dict[str, tk.Scale] = {}
+        self.canvases: dict[str, tk.Canvas] = {}
+        self.readings: dict[str, ttk.Label] = {}
+
+        ttk.Label(
+            self, text="Set the neutral region as a percentage of travel from center. "
+            "The remaining range is rescaled to full travel.", wraplength=590,
+        ).pack(fill=tk.X, padx=8, pady=6)
+        ttk.Label(
+            self, text="Shaded: proposed deadzone   Blue: raw input   Orange: current controller output",
+            wraplength=590,
+        ).pack(fill=tk.X, padx=8)
+
+        for axis in ("x", "y"):
+            group = ttk.LabelFrame(self, text=axis.upper() + " axis")
+            group.pack(fill=tk.X, padx=8, pady=4)
+            self.values[axis] = tk.IntVar(value=0)
+            slider = tk.Scale(
+                group, from_=0, to=99, orient=tk.HORIZONTAL, resolution=1,
+                variable=self.values[axis], label="Deadzone (%)",
+            )
+            slider.pack(fill=tk.X, padx=4)
+            self.sliders[axis] = slider
+            canvas = tk.Canvas(group, height=28, background="white", highlightthickness=0)
+            canvas.pack(fill=tk.X, padx=8)
+            canvas.bind("<Configure>", lambda _event, name=axis: self._draw(name))
+            self.canvases[axis] = canvas
+            label = ttk.Label(group, text="Raw: unavailable   Controller: unavailable")
+            label.pack(anchor=tk.W, padx=8)
+            self.readings[axis] = label
+            self.values[axis].trace_add("write", lambda *_args, name=axis: self._changed(name))
+
+        buttons = ttk.Frame(self)
+        buttons.pack(fill=tk.X, padx=8, pady=6)
+        self.load_button = ttk.Button(buttons, text="Reload", command=self.load)
+        self.load_button.pack(side=tk.LEFT, padx=(0, 4))
+        self.save_button = ttk.Button(buttons, text="Save Deadzones", command=self.save)
+        self.save_button.pack(side=tk.LEFT)
+        self.status = ttk.Label(self, text="Connect to load deadzones.", wraplength=590)
+        self.status.pack(fill=tk.X, padx=8)
+        self._update_controls()
+
+    def _update_controls(self) -> None:
+        idle = self._pending is None
+        enabled = self.link.connected and idle and self._loaded
+        for slider in self.sliders.values():
+            slider.configure(state=tk.NORMAL if enabled else tk.DISABLED)
+        self.save_button.configure(state=tk.NORMAL if enabled else tk.DISABLED)
+        self.load_button.configure(
+            state=tk.NORMAL if self.link.connected and idle else tk.DISABLED
+        )
+
+    def _changed(self, axis: str) -> None:
+        self._draw(axis)
+        if self._loaded and not self._updating:
+            self.status.configure(text="Unsaved changes. Select Save Deadzones to apply.")
+
+    def _draw(self, axis: str) -> None:
+        canvas = self.canvases[axis]
+        canvas.delete("all")
+        left, right = 8, max(canvas.winfo_width() - 8, 24)
+        width = right - left
+        center = 32768
+        percent = self.values[axis].get()
+        low = center - center * percent // 100
+        high = center + 32767 * percent // 100
+
+        def position(value: int) -> float:
+            return left + max(0, min(65535, value)) * width / 65535
+
+        canvas.create_rectangle(left, 9, right, 19, outline="#999999")
+        canvas.create_rectangle(position(low), 9, position(high), 19,
+                                fill="#d9e7f2", outline="")
+        canvas.create_line(position(center), 6, position(center), 22, fill="#666666")
+        if axis in self._raw:
+            x = position(self._raw[axis])
+            canvas.create_line(x, 2, x, 25, fill="#2878b5", width=2)
+        if axis in self._cal:
+            x = position(self._cal[axis])
+            canvas.create_line(x, 5, x, 22, fill="#d26b20", width=2)
+
+    def update_snapshot(self, raw: dict, cal: dict) -> None:
+        for source, target in ((raw, self._raw), (cal, self._cal)):
+            for axis in ("x", "y"):
+                value = source.get(axis)
+                if type(value) is int and 0 <= value <= 65535:
+                    target[axis] = value
+                else:
+                    target.pop(axis, None)
+        for axis in ("x", "y"):
+            raw_value = str(self._raw[axis]) if axis in self._raw else "unavailable"
+            cal_value = str(self._cal[axis]) if axis in self._cal else "unavailable"
+            self.readings[axis].configure(text=f"Raw: {raw_value}   Controller: {cal_value}")
+            self._draw(axis)
+
+    def reset(self) -> None:
+        if self._timeout is not None:
+            self.after_cancel(self._timeout)
+        self._timeout = None
+        self._pending = None
+        self._loaded = False
+        self._raw.clear()
+        self._cal.clear()
+        self._updating = True
+        for value in self.values.values():
+            value.set(0)
+        self._updating = False
+        self.update_snapshot({}, {})
+        self.status.configure(text="Connect to load deadzones.")
+        self._update_controls()
+
+    def _send(self, command: str, data: dict | None = None) -> None:
+        if self._pending is not None:
+            return
+        if not self.link.connected:
+            self.status.configure(text="Connect to a controller first.")
+            self._update_controls()
+            return
+        self._request_id += 1
+        message: dict = {"cmd": command, "id": self._request_id}
+        if data is not None:
+            message["data"] = data
+        if not self.link.send(message):
+            self.status.configure(text=self.link.last_error or "Controller command failed.")
+            self._update_controls()
+            return
+        self._pending = (command, self._request_id)
+        self._timeout = self.after(2000, self._failed)
+        self.status.configure(text="Reading deadzones..." if data is None else "Saving deadzones...")
+        self._update_controls()
+
+    def load(self) -> None:
+        self._send("get_deadzones")
+
+    def save(self) -> None:
+        if self._loaded:
+            self._send("save_deadzones", {axis: value.get() for axis, value in self.values.items()})
+
+    def _failed(self, error: str | None = None) -> None:
+        if self._timeout is not None:
+            self.after_cancel(self._timeout)
+        command = self._pending[0] if self._pending else ""
+        self._timeout = None
+        self._pending = None
+        if command == "get_deadzones":
+            self._loaded = False
+        if error is None:
+            error = ("No response; the save may have succeeded. Reload to check."
+                     if command == "save_deadzones"
+                     else "No response. Check the connection and reload.")
+        self.status.configure(text=error)
+        self._update_controls()
+
+    def handle_message(self, msg: dict) -> None:
+        if self._pending != (msg.get("cmd"), msg.get("id")):
+            return
+        if msg.get("ok") is not True:
+            self._failed(str(msg.get("error", "Controller command failed.")))
+            return
+        command = self._pending[0]
+        if command == "get_deadzones":
+            zones = msg.get("deadzones")
+            if not isinstance(zones, dict) or any(
+                type(zones.get(axis)) is not int or not 0 <= zones[axis] <= 99
+                for axis in ("x", "y")
+            ):
+                self._failed("Controller returned invalid deadzones.")
+                return
+            self._updating = True
+            for axis in ("x", "y"):
+                self.values[axis].set(zones[axis])
+                self._draw(axis)
+            self._updating = False
+            self._loaded = True
+        if self._timeout is not None:
+            self.after_cancel(self._timeout)
+        self._timeout = None
+        self._pending = None
+        self.status.configure(text="Deadzones loaded." if command == "get_deadzones"
+                              else "Deadzones saved and applied.")
+        self._update_controls()

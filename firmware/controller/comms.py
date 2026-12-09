@@ -9,10 +9,17 @@ Protocol (newline-delimited JSON):
   {"cmd": "stream", "enable": true}       -> live {"raw": ..., "cal": ...} frames
   {"cmd": "get_calibration"}              -> {"ok": true, "calibration": {...}}
   {"cmd": "set_calibration", "data": {}}  -> {"ok": true}
+  {"cmd": "capture_reins"}                -> signed HX711 readings
+  {"cmd": "save_reins", "data": {...}}    -> persist rein calibration
+  {"cmd": "get_deadzones"}                -> read axis deadzones
+  {"cmd": "save_deadzones", "data": {...}} -> persist axis deadzones
+  {"cmd": "reset_controller"}             -> acknowledge and reboot
 """
 
+import config
 import json
 import sys
+import time
 
 try:
     import select
@@ -31,11 +38,11 @@ class CompanionLink:
         else:
             self._poll = None
 
-    def poll(self, raw: dict, calibrated: dict, calibration) -> None:
+    def poll(self, raw: dict, calibrated: dict, calibration, sensors) -> None:
         """Process any pending command and emit a stream frame if enabled."""
         line = self._readline_nonblocking()
         if line:
-            self._handle(line, calibration)
+            self._handle(line, calibration, sensors)
         if self.streaming:
             print(json.dumps({"raw": raw, "cal": calibrated}))
 
@@ -44,7 +51,7 @@ class CompanionLink:
             return sys.stdin.readline().strip()
         return None
 
-    def _handle(self, line: str, calibration) -> None:
+    def _handle(self, line: str, calibration, sensors) -> None:
         try:
             msg = json.loads(line)
         except ValueError:
@@ -60,7 +67,57 @@ class CompanionLink:
         elif cmd == "get_calibration":
             print(json.dumps({"ok": True, "calibration": calibration.data}))
         elif cmd == "set_calibration":
-            calibration.data = msg.get("data", calibration.data)
-            print(json.dumps({"ok": True}))
+            data = msg.get("data", calibration.data)
+            try:
+                if not isinstance(data, dict):
+                    raise ValueError("Calibration must be an object")
+                if "deadzones" in data:
+                    calibration.validate_deadzones(data["deadzones"])
+            except ValueError as error:
+                print(json.dumps({"ok": False, "error": str(error)}))
+            else:
+                calibration.data = data
+                print(json.dumps({"ok": True}))
+        elif cmd == "capture_reins":
+            readings = sensors.rein_readings()
+            if readings is None:
+                print(json.dumps({
+                    "cmd": cmd, "id": msg.get("id"), "ok": False,
+                    "error": "Both HX711 sensors must be connected and ready.",
+                }))
+            else:
+                print(json.dumps({"cmd": cmd, "id": msg.get("id"),
+                                  "ok": True, "readings": readings}))
+        elif cmd == "save_reins":
+            try:
+                calibration.save_reins(msg.get("data"), config.CALIBRATION_FILE)
+            except (ValueError, OSError) as error:
+                print(json.dumps({"cmd": cmd, "id": msg.get("id"),
+                                  "ok": False, "error": str(error)}))
+            else:
+                print(json.dumps({"cmd": cmd, "id": msg.get("id"), "ok": True}))
+        elif cmd == "get_deadzones":
+            try:
+                zones = calibration.deadzones()
+            except ValueError as error:
+                print(json.dumps({"cmd": cmd, "id": msg.get("id"),
+                                  "ok": False, "error": str(error)}))
+            else:
+                print(json.dumps({"cmd": cmd, "id": msg.get("id"),
+                                  "ok": True, "deadzones": zones}))
+        elif cmd == "save_deadzones":
+            try:
+                calibration.save_deadzones(msg.get("data"), config.CALIBRATION_FILE)
+            except (ValueError, OSError) as error:
+                print(json.dumps({"cmd": cmd, "id": msg.get("id"),
+                                  "ok": False, "error": str(error)}))
+            else:
+                print(json.dumps({"cmd": cmd, "id": msg.get("id"), "ok": True}))
+        elif cmd == "reset_controller":
+            import machine  # type: ignore[import-not-found]
+
+            print(json.dumps({"cmd": cmd, "id": msg.get("id"), "ok": True}))
+            time.sleep_ms(250)
+            machine.reset()
         else:
             print(json.dumps({"ok": False, "error": "unknown cmd"}))
