@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "horse-controller-companion"
+version = "0.1.0"
+description = "Companion app for the horse game controller: calibration and live sensor data."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pyserial>=3.5",
+]
+
+[project.scripts]
+horse-companion = "companion_app.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/companion_app"]

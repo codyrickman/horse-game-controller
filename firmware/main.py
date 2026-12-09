@@ -1,0 +1,29 @@
+"""Horse game controller firmware entry point (MicroPython, RPi Pico 2)."""
+
+import time
+
+from controller.calibration import Calibration
+from controller.comms import CompanionLink
+from controller.hid_report import HidReporter
+from controller.sensors import Sensors
+import config
+
+
+def main() -> None:
+    sensors = Sensors()
+    calibration = Calibration.load(config.CALIBRATION_FILE)
+    reporter = HidReporter()
+    link = CompanionLink()
+
+    print("horse-game-controller firmware started")
+
+    while True:
+        raw = sensors.read()
+        calibrated = calibration.apply(raw)
+        reporter.send(calibrated)
+        link.poll(raw, calibrated, calibration)
+        time.sleep_ms(config.LOOP_INTERVAL_MS)
+
+
+if __name__ == "__main__":
+    main()
