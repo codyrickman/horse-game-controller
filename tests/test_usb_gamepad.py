@@ -304,22 +304,48 @@ class UsbGamepadTests(unittest.TestCase):
     def test_sensor_bootsel_press_release_maps_to_button_one(self):
         rp2 = ModuleType("rp2")
         rp2.bootsel_button = Mock(side_effect=(0, 1, 0))
-        adc_x, adc_y = Mock(), Mock()
-        adc_x.read_u16.return_value = 1234
+        adc_y = Mock()
         adc_y.read_u16.return_value = 5678
-        pin_a, pin_b = Mock(), Mock()
-        pin_a.value.return_value = pin_b.value.return_value = 1
+        positive, negative = Mock(), Mock()
+        positive.read.return_value = 1234
+        negative.read.return_value = 1000
+        hx711_type = Mock(side_effect=(positive, negative))
         with (
             patch.dict(sys.modules, {"rp2": rp2}),
-            patch.object(sensors, "ADC", Mock(side_effect=(adc_x, adc_y))),
-            patch.object(sensors, "Pin", Mock(side_effect=(pin_a, pin_b))),
+            patch.object(sensors, "ADC", Mock(return_value=adc_y)),
+            patch.object(sensors, "HX711", hx711_type),
         ):
             sensor = sensors.Sensors()
             snapshots = [sensor.read() for _ in range(3)]
+        self.assertEqual(hx711_type.call_args_list, [
+            call(2, 3, sensors.config.HX711_FULL_SCALE_COUNTS, sensors.config.HX711_DIRECTION),
+            call(4, 5, sensors.config.HX711_2_FULL_SCALE_COUNTS, sensors.config.HX711_2_DIRECTION),
+        ])
         self.assertEqual([sample["button_bootsel"] for sample in snapshots], [False, True, False])
         self.assertEqual(
             [struct.unpack("<HHB", hid_report.pack_report(sample)) for sample in snapshots],
-            [(1234, 5678, 0), (1234, 5678, 1), (1234, 5678, 0)],
+            [(33002, 5678, 0), (33002, 5678, 1), (33002, 5678, 0)],
+        )
+
+    def test_load_cells_sum_around_center_and_only_final_axis_is_clipped(self):
+        rp2 = ModuleType("rp2")
+        rp2.bootsel_button = Mock(return_value=0)
+        adc = Mock()
+        adc.read_u16.return_value = 1234
+        positive, negative = Mock(), Mock()
+        positive.read.side_effect = (0, 32768, 0, 16384, 65536, 65536)
+        negative.read.side_effect = (0, 0, 32768, 16384, 32768, 65536)
+        with (
+            patch.dict(sys.modules, {"rp2": rp2}),
+            patch.object(sensors, "ADC", Mock(return_value=adc)),
+            patch.object(sensors, "HX711", Mock(side_effect=(positive, negative))),
+        ):
+            sensor = sensors.Sensors()
+            snapshots = [sensor.read() for _ in range(6)]
+        self.assertEqual(
+            [struct.unpack("<HHB", hid_report.pack_report(sample)) for sample in snapshots],
+            [(32768, 1234, 0), (65535, 1234, 0), (0, 1234, 0),
+             (32768, 1234, 0), (65535, 1234, 0), (32768, 1234, 0)],
         )
 
     def test_desktop_sensor_snapshot_includes_unpressed_bootsel(self):
@@ -327,6 +353,125 @@ class UsbGamepadTests(unittest.TestCase):
             snapshot = sensors.Sensors().read()
         self.assertIs(snapshot["button_bootsel"], False)
         self.assertEqual(hid_report.pack_report(snapshot), bytes(5))
+
+
+class HX711Tests(unittest.TestCase):
+    def setUp(self):
+        self.dt = Mock()
+        self.sck = Mock()
+        pin = Mock(side_effect=(self.dt, self.sck))
+        pin.IN = 0
+        pin.OUT = 1
+        self.clock = 0
+        patches = (
+            patch.object(sensors, "Pin", pin),
+            patch.object(sensors, "disable_irq", Mock(return_value=42), create=True),
+            patch.object(sensors, "enable_irq", Mock(), create=True),
+            patch.object(sensors.time, "ticks_ms", lambda: self.clock, create=True),
+            patch.object(sensors.time, "ticks_diff", lambda a, b: a - b, create=True),
+            patch.object(sensors.time, "sleep_us", Mock(), create=True),
+        )
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        self.reader = sensors.HX711(2, 3, 1000, 1)
+        self.assertEqual(pin.call_args_list, [
+            call(2, pin.IN), call(3, pin.OUT, value=0),
+        ])
+
+    def sample(self, value):
+        bits = value & 0xFFFFFF
+        self.dt.value.side_effect = [0] + [
+            (bits >> shift) & 1 for shift in range(23, -1, -1)
+        ]
+        return self.reader.read()
+
+    def test_signed_samples_tare_and_one_sided_scale(self):
+        self.assertEqual(self.sample(-100), 0)
+        self.assertEqual(self.sample(400), 16384)
+        self.assertEqual(self.sample(-200), 0)
+        self.assertEqual(self.sample(1400), 49152)
+        self.assertEqual(self.sck.value.call_args_list[:51], [
+            item for _ in range(25) for item in (call(1), call(0))
+        ] + [call(0)])
+        self.assertEqual(sensors.disable_irq.call_count, 4)
+        self.assertEqual(sensors.enable_irq.call_args_list, [call(42)] * 4)
+
+    def test_reverse_direction(self):
+        sensors.Pin.side_effect = (self.dt, self.sck)
+        self.reader = sensors.HX711(4, 5, 1000, -1)
+        self.assertEqual(self.sample(100), 0)
+        self.assertEqual(self.sample(-900), 32768)
+
+    def test_signed_extremes(self):
+        self.assertEqual(self.sample(-8388608), 0)
+        self.assertEqual(self.sample(-8388108), 16384)
+        self.assertEqual(self.sample(8388607), 16777215 * 32768 // 1000)
+
+    def test_rejects_invalid_scale_or_direction(self):
+        for span, direction in ((0, 1), (-1, 1), (1000, 0)):
+            with self.subTest(span=span, direction=direction), self.assertRaises(ValueError):
+                sensors.HX711(2, 3, span, direction)
+
+    def test_restores_clock_and_interrupts_if_read_fails(self):
+        self.dt.value.side_effect = [0, RuntimeError("read failed")]
+        with self.assertRaisesRegex(RuntimeError, "read failed"):
+            self.reader.read()
+        self.sck.value.assert_called_with(0)
+        sensors.enable_irq.assert_called_once_with(42)
+
+    def test_not_ready_does_not_clock_and_timeout_resets_axis_then_recovers(self):
+        self.assertEqual(self.sample(0), 0)
+        self.assertEqual(self.sample(500), 16384)
+        self.sck.value.reset_mock()
+        self.dt.value.side_effect = None
+        self.dt.value.return_value = 1
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(self.reader.read(), 16384)
+            self.clock = sensors.config.HX711_TIMEOUT_MS
+            self.assertEqual(self.reader.read(), 0)
+            self.assertEqual(self.reader.read(), 0)
+            self.sck.value.assert_not_called()
+            self.assertEqual(self.sample(500), 16384)
+        self.assertEqual(output.getvalue().splitlines(), [
+            "HX711 on GP2 not ready; check wiring and power", "HX711 on GP2 ready",
+        ])
+
+    def test_two_readers_tare_independently_and_one_can_time_out(self):
+        second_dt, second_sck = Mock(), Mock()
+        sensors.Pin.side_effect = (self.dt, self.sck, second_dt, second_sck)
+        rp2 = ModuleType("rp2")
+        rp2.bootsel_button = lambda: 0
+        adc = Mock()
+        adc.read_u16.return_value = 1234
+
+        def queue(dt, value):
+            bits = value & 0xFFFFFF
+            dt.value.side_effect = [0] + [
+                (bits >> shift) & 1 for shift in range(23, -1, -1)
+            ]
+
+        with (
+            patch.dict(sys.modules, {"rp2": rp2}),
+            patch.object(sensors, "ADC", Mock(return_value=adc)),
+            patch.object(sensors.config, "HX711_FULL_SCALE_COUNTS", 1000),
+            patch.object(sensors.config, "HX711_2_FULL_SCALE_COUNTS", 1000),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            device = sensors.Sensors()
+            queue(self.dt, -200)
+            queue(second_dt, 500)
+            self.assertEqual(device.read()["x"], 32768)
+            queue(self.dt, 800)
+            queue(second_dt, 1000)
+            self.assertEqual(device.read()["x"], 49152)
+            self.clock = sensors.config.HX711_TIMEOUT_MS
+            self.dt.value.side_effect = None
+            self.dt.value.return_value = 1
+            queue(second_dt, 1000)
+            self.assertEqual(device.read()["x"], 16384)
+        self.assertIn("HX711 on GP2 not ready", output.getvalue())
 
 
 if __name__ == "__main__":

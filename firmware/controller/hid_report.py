@@ -28,12 +28,12 @@ _reporter = None
 
 
 def pack_report(state: dict) -> bytes:
-    """Encode unsigned ADC-range X/Y and BOOTSEL/A/B boolean buttons."""
+    """Encode unsigned 16-bit X/Y and BOOTSEL/A/B boolean buttons."""
     axes = []
     for name in ("x", "y"):
         value = state[name]
         if not isinstance(value, int) or isinstance(value, bool):
-            raise ValueError("HID axis %s must be an integer in ADC units" % name)
+            raise ValueError("HID axis %s must be an integer in 16-bit axis units" % name)
         axes.append(max(0, min(65535, value)))
     buttons = 0
     for bit, name in enumerate(("button_bootsel", "button_a", "button_b")):

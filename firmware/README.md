@@ -10,7 +10,7 @@ Raspberry Pi Pico 2 (RP2350).
   reports → service the companion-app serial link.
 - `config.py` – USB identity, pin assignments and tuning constants.
 - `controller/` – firmware modules:
-  - `sensors.py` – raw sensor acquisition (ADC/GPIO).
+  - `sensors.py` – HX711 load-cell, ADC, and BOOTSEL acquisition.
   - `calibration.py` – calibration persistence and application.
   - `hid_report.py` – composite USB descriptors, HID requests, and gamepad reports.
   - `comms.py` – newline-delimited JSON protocol for the companion app.
@@ -70,6 +70,35 @@ which would disconnect runtime USB. Use a hard reset or unplug/replug to
 re-enumerate with the configured identity. USB configuration requires a
 MicroPython build with `machine.USBDevice` support.
 
+## Sensor wiring and X-axis setup
+
+Connect the first HX711's DT/DOUT to GP2 and SCK/PD_SCK to GP3; connect the
+second HX711's DT/DOUT to GP4 and SCK/PD_SCK to GP5. Power both boards
+from the Pico's 3.3 V supply and connect their grounds to the Pico's ground;
+connect each load cell to its HX711 according to the board and load-cell
+documentation. Do not feed 5 V logic into the Pico GPIO pins.
+
+Each HX711's first available channel A, gain 128 sample after startup
+establishes its own zero, so leave both load cells unloaded while powering up
+or resetting. X is centered at 32768 with no load. The first cell contributes
+positively and the second negatively; their contributions are summed and the
+result is clipped to the HID range of 0..65535. Equal contributions cancel.
+
+Set `HX711_FULL_SCALE_COUNTS` and `HX711_2_FULL_SCALE_COUNTS` in `config.py`
+to each cell's count change at the desired full deflection (default 1,000,000).
+Reduce a span for greater sensitivity or increase it to avoid early saturation.
+If loading a cell does not move X in its intended direction, set its
+`HX711_DIRECTION` or `HX711_2_DIRECTION` to `-1` to reverse its electrical
+polarity. Reflash after changing these settings. This is a relative axis, not
+a weight measurement, and each span must be tuned for its load cell and wiring.
+
+Reads do not wait for conversions, so each latest value is reused between
+samples. If either HX711 is not ready for one second, its contribution returns
+to zero and a diagnostic identifies its DT pin; the other cell continues to
+affect X. Readings resume with the original zero on recovery.
+Y remains on GP27. Buttons A and B are disabled and always report unpressed:
+their former GP2/GP3 assignments are now used by the HX711.
+
 ## USB gamepad
 
 The composite device provides both interfaces at once:
@@ -78,9 +107,10 @@ The composite device provides both interfaces at once:
 - **HID gamepad** for native Windows and Linux input drivers. No custom host
   driver or running companion app is required for gameplay.
 
-The gamepad reports the current hardware's `x` and `y` axes as unsigned 16-bit
-values (`0..65535`, nominal center `32768`). The onboard BOOTSEL button
-(`button_bootsel`) is button 1; `button_a` and `button_b` are buttons 2 and 3.
+The gamepad reports `x` and `y` as unsigned 16-bit values (`0..65535`).
+X is centered and scaled from both load cells; Y is the GP27 ADC reading.
+The onboard BOOTSEL button (`button_bootsel`) is button 1; `button_a` and
+`button_b` are disabled but retain their positions as buttons 2 and 3.
 Each five-byte report contains little-endian X/Y followed by
 the three button bits and five zero padding bits. Missing or incorrectly typed
 controls are errors; integer axis values outside the HID range are clipped.
@@ -98,7 +128,8 @@ resources so their descriptors do not conflict.
 
 The existing calibration mapping still passes raw readings through. Real
 min/center/max scaling is not implemented by this USB change. The HID sender
-expects integer ADC-range axis values and boolean buttons.
+expects integer 16-bit axis values and boolean buttons. The companion's raw
+X value is already centered and scaled from the HX711 readings.
 
 BOOTSEL is sampled with MicroPython's `rp2.bootsel_button()` API, which safely
 handles its shared flash chip-select pin; it is not an ordinary GPIO input.
@@ -106,7 +137,6 @@ Its boolean state also appears in the companion's raw/calibrated stream and
 is automatically displayed by Charts. Press it during normal operation to use
 button 1. Holding BOOTSEL while resetting or powering up still enters the
 board's UF2 bootloader instead of running the controller firmware.
-Existing game bindings for buttons A/B must be updated from 1/2 to 2/3.
 
 ### Verify on hardware
 
@@ -115,14 +145,15 @@ Do not use a raw-REPL soft reset to test enumeration: it clears runtime USB and
 may skip `boot.py`. The build must include `machine.USBDevice.BUILTIN_CDC`.
 
 - **Windows:** run `joy.cpl`, open the controller's Properties/Test page, and
-  move both axes and press all three buttons. Device Manager should show a serial
+  load each cell separately and together, move the Y axis, and press BOOTSEL.
+  Device Manager should show a serial
   COM port as well as an HID game controller. Generic HID supports
   DirectInput-compatible games; this is not Xbox/XInput emulation. Games may
   require manual control mapping.
 - **Linux:** inspect `lsusb -v` for CDC and HID interfaces, then find the
   controller in `/proc/bus/input/devices`. Use `evtest` on its `/dev/input/event*`
   device, or `jstest` if a `/dev/input/js*` node is available (these tools may
-  need installation). Confirm both axes and all three buttons change.
+  need installation). Confirm both axes and BOOTSEL change; A/B remain unpressed.
 - **Both:** connect the companion app to the serial port and stream Charts
   while checking gamepad input to verify both interfaces work simultaneously.
 

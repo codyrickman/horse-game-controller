@@ -9,8 +9,17 @@ LOOP_INTERVAL_MS = 10
 # Where calibration data is persisted on the Pico's flash filesystem.
 CALIBRATION_FILE = "calibration.json"
 
-# Placeholder pin assignments -- update to match the real wiring.
-PIN_ADC_X = 26
+# HX711 channel A, gain 128. Adjust each span and direction for its load cell.
+PIN_HX711_DT = 2
+PIN_HX711_SCK = 3
+HX711_FULL_SCALE_COUNTS = 1000000
+HX711_DIRECTION = 1
+PIN_HX711_2_DT = 4
+PIN_HX711_2_SCK = 5
+HX711_2_FULL_SCALE_COUNTS = 1000000
+HX711_2_DIRECTION = 1
+HX711_TIMEOUT_MS = 1000
+
+# Y remains a placeholder ADC input. Buttons A/B are disabled while GP2/GP3
+# are used by the HX711.
 PIN_ADC_Y = 27
-PIN_BUTTON_A = 2
-PIN_BUTTON_B = 3
