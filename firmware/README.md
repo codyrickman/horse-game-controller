@@ -10,7 +10,7 @@ Raspberry Pi Pico 2 (RP2350).
   reports → service the companion-app serial link.
 - `config.py` – USB identity, pin assignments and tuning constants.
 - `controller/` – firmware modules:
-  - `sensors.py` – HX711 load-cell and BOOTSEL acquisition.
+  - `sensors.py` – HX711 load-cell acquisition.
   - `calibration.py` – calibration persistence and application.
   - `hid_report.py` – composite USB descriptors, HID requests, and gamepad reports.
   - `comms.py` – newline-delimited JSON protocol for the companion app.
@@ -121,11 +121,19 @@ force, Y changes at `Y_AXIS_RATE_PER_SECOND` axis units per second (32768 by
 default). Rein force and stirrup force vary the rate, not the absolute Y
 position. There is no longer a Y ADC input on GP27.
 
+After the stirrup is released, applying at least 10% of full-scale force and
+releasing to 5% or less within 500 ms generates one selected button tap on release.
+Holding longer does not tap or repeat; pressure still affects Y as above.
+The different press/release thresholds reduce noise-triggered taps. The
+thresholds, maximum impulse duration, and button timing can be adjusted in
+`config.py` and require reflashing. A sensor timeout cancels an unfinished
+impulse; the sensor must return to the released range before another tap.
+
 Reads do not wait for conversions, so each latest value is reused between
 samples. If an HX711 is not ready for one second, its contribution returns
 to zero and a diagnostic identifies its DT pin. The last Y position is held
 unless the remaining inputs change it. Readings resume with the original zero
-on recovery. Buttons A and B remain disabled.
+on recovery. Button B remains disabled.
 
 ## USB gamepad
 
@@ -139,10 +147,13 @@ The gamepad reports `x`, `y`, and `yaw` as unsigned 16-bit values (`0..65535`).
 The selected X or yaw axis follows the centered, proportional rein difference;
 the other remains centered. Y accumulates from stirrup and both-rein input.
 Yaw is exposed as the HID Rz axis (an absolute axis that returns to center).
-The onboard BOOTSEL button (`button_bootsel`) is button 1; `button_a` and
-`button_b` are disabled but retain their positions as buttons 2 and 3.
+Stirrup impulses generate the button selected in the companion's **Controls**
+tab: A, B, X, or Y correspond to HID buttons 1, 2, 3, or 4 respectively.
+A is the default for older saved settings. BOOTSEL is not a game button.
+These generic HID labels do not guarantee Xbox button mappings; check or map
+the selected button to gallop/sprint in the game or controller-mapping software.
 Each seven-byte report contains little-endian X/Y/yaw followed by
-the three button bits and five zero padding bits. Missing or incorrectly typed
+the four button bits and four zero padding bits. Missing or incorrectly typed
 controls are errors; integer axis values outside the HID range are clipped.
 The HID report descriptor and packing live together in `controller/hid_report.py`;
 adding hardware controls requires extending both there, while the companion
@@ -156,8 +167,8 @@ serial outside the USB callback and retried. USB resets clear pending transfers.
 The runtime HID interface and endpoint are allocated after the built-in CDC
 resources so their descriptors do not conflict.
 
-The companion's **Controls** tab saves the selected rein axis and independent
-X/Y/yaw neutral regions to
+The companion's **Controls** tab saves the selected rein axis, stirrup tap
+button, and independent X/Y/yaw neutral regions to
 `calibration.json`. Each is 0..99% of the travel from center 32768; values
 inside it report center, and values outside it are rescaled to the full 16-bit
 range. The saved settings apply immediately and persist across resets. Existing
@@ -171,12 +182,8 @@ General min/center/max axis calibration is not implemented. The HID sender
 expects integer 16-bit axis values and boolean buttons. The companion's raw
 X value is already centered and scaled from the HX711 readings.
 
-BOOTSEL is sampled with MicroPython's `rp2.bootsel_button()` API, which safely
-handles its shared flash chip-select pin; it is not an ordinary GPIO input.
-Its boolean state also appears in the companion's raw/calibrated stream and
-is automatically displayed by Charts. Press it during normal operation to use
-button 1. Holding BOOTSEL while resetting or powering up still enters the
-board's UF2 bootloader instead of running the controller firmware.
+Holding BOOTSEL while resetting or powering up still enters the board's UF2
+bootloader instead of running the controller firmware.
 
 ### Verify on hardware
 
@@ -185,7 +192,8 @@ Do not use a raw-REPL soft reset to test enumeration: it clears runtime USB and
 may skip `boot.py`. The build must include `machine.USBDevice.BUILTIN_CDC`.
 
 - **Windows:** run `joy.cpl`, open the controller's Properties/Test page, and
-  load each rein separately and together, load the stirrup, and press BOOTSEL.
+  load each rein separately and together, then briefly press and release the
+  stirrup to check the selected button.
   Device Manager should show a serial
   COM port as well as an HID game controller. Generic HID supports
   DirectInput-compatible games; this is not Xbox/XInput emulation. Games may
@@ -193,7 +201,8 @@ may skip `boot.py`. The build must include `machine.USBDevice.BUILTIN_CDC`.
 - **Linux:** inspect `lsusb -v` for CDC and HID interfaces, then find the
   controller in `/proc/bus/input/devices`. Use `evtest` on its `/dev/input/event*`
   device, or `jstest` if a `/dev/input/js*` node is available (these tools may
-  need installation). Confirm both axes and BOOTSEL change; A/B remain unpressed.
+  need installation). Confirm the axes change and quick stirrup taps press the
+  selected button.
 - **Both:** connect the companion app to the serial port and stream Charts
   while checking gamepad input to verify both interfaces work simultaneously.
 

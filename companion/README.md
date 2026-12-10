@@ -74,7 +74,7 @@ Close other serial monitors before connecting. Do not run the app as root.
 2. Select the controller and click **Connect**. A single matching port is selected
    automatically; multiple controllers require an explicit selection.
 3. Streaming starts automatically. **Live Data > Values** shows all reported
-   axes and button booleans, including `button_bootsel`; **Charts** shows gauges,
+   axes and button booleans, including `button_a` through `button_y`; **Charts** shows gauges,
    traces, and pressed/released indicators.
 4. Use **Stop Streaming** to pause, or **Disconnect** to stop the stream and
    release the port before flashing firmware.
@@ -130,6 +130,12 @@ Calibration determines the sensor's polarity and persists across resets and
 firmware flashes. Holding the stirrup decreases Y over time; pulling both
 reins increases it. Releasing the controls holds Y at its last value, and
 the first 5% of calibrated stirrup force is ignored to limit noise drift.
+For a button tap, press the stirrup above 10% of full-scale force and
+release it to 5% or less within 500 ms. Longer holds do not generate taps;
+all stirrup pressure continues to affect Y. Choose A, B, X, or Y in the
+**Controls** tab and select **Save Settings**. The labels correspond to HID
+buttons 1, 2, 3, and 4 respectively; actual game mappings depend on the host
+or controller-mapping software. Map the selected button to gallop/sprint.
 
 The advanced JSON editor is separate from these workflows. Its legacy write
 command changes the in-memory calibration data only; use the wizards to

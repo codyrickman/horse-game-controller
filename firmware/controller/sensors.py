@@ -80,9 +80,6 @@ class Sensors:
     def __init__(self, calibration=None):
         self._calibration = calibration
         if ADC is not None:
-            from rp2 import bootsel_button  # type: ignore[import-not-found]
-
-            self._bootsel_button = bootsel_button
             reins = calibration.rein_calibration() if calibration is not None else None
             stirrup = calibration.stirrup_calibration() if calibration is not None else None
             self._hx711 = self._make_load_cell(
@@ -102,9 +99,14 @@ class Sensors:
             )
             self._y_milli = 32767 * 1000  # Inverted output starts at 32768.
             self._last_y_at = time.ticks_ms()
+            self._stirrup_armed = False
+            self._stirrup_pressed_at = None
+            self._tap_active = False
+            self._tap_changed_at = None
+            self._tap_button = "a"
+            self._pending_stirrup_taps = 0
         else:
             self._hx711 = self._hx711_2 = self._hx711_3 = None
-            self._bootsel_button = None
 
     @staticmethod
     def _make_load_cell(dt, sck, span, direction, calibration):
@@ -127,14 +129,48 @@ class Sensors:
             return None
         return self._hx711_3.sample
 
+    def _stirrup_button(self, force, now):
+        if self._hx711_3.sample is None:
+            self._stirrup_armed = False
+            self._stirrup_pressed_at = None
+            self._tap_active = False
+            self._tap_changed_at = None
+            self._pending_stirrup_taps = 0
+            return False
+
+        if force <= config.STIRRUP_TAP_RELEASE_THRESHOLD:
+            if self._stirrup_pressed_at is not None:
+                duration = time.ticks_diff(now, self._stirrup_pressed_at)
+                if 0 <= duration <= config.STIRRUP_TAP_MAX_MS:
+                    self._pending_stirrup_taps += 1
+                self._stirrup_pressed_at = None
+            self._stirrup_armed = True
+        elif force >= config.STIRRUP_TAP_PRESS_THRESHOLD and self._stirrup_armed:
+            self._stirrup_pressed_at = now
+            self._stirrup_armed = False
+
+        if self._tap_active:
+            if time.ticks_diff(now, self._tap_changed_at) >= config.STIRRUP_BUTTON_PRESS_MS:
+                self._tap_active = False
+                self._tap_changed_at = now
+        elif self._pending_stirrup_taps and (
+            self._tap_changed_at is None or
+            time.ticks_diff(now, self._tap_changed_at) >= config.STIRRUP_BUTTON_RELEASE_MS
+        ):
+            self._pending_stirrup_taps -= 1
+            self._tap_button = (self._calibration.stirrup_button()
+                                if self._calibration is not None else "a")
+            self._tap_active = True
+            self._tap_changed_at = now
+        return self._tap_active
+
     def read(self) -> dict:
         """Return a snapshot of raw sensor values."""
         if self._hx711 is None:
             return {
-                "x": 0, "y": 0, "yaw": 0, "button_bootsel": False,
-                "button_a": False, "button_b": False,
+                "x": 0, "y": 0, "yaw": 0,
+                "button_a": False, "button_b": False, "button_x": False, "button_y": False,
             }
-        assert self._bootsel_button is not None
         right = self._hx711.read()
         left = self._hx711_2.read()
         stirrup = self._hx711_3.read()
@@ -151,12 +187,14 @@ class Sensors:
         self._y_milli = max(
             0, min(65535 * 1000, self._y_milli + (movement if force >= 0 else -movement))
         )
+        tap = self._stirrup_button(stirrup, now)
 
         return {
             "x": rein_value if rein_axis == "x" else 32768,
             "y": 65535 - self._y_milli // 1000,
             "yaw": rein_value if rein_axis == "yaw" else 32768,
-            "button_bootsel": bool(self._bootsel_button()),
-            "button_a": False,
-            "button_b": False,
+            "button_a": tap and self._tap_button == "a",
+            "button_b": tap and self._tap_button == "b",
+            "button_x": tap and self._tap_button == "x",
+            "button_y": tap and self._tap_button == "y",
         }

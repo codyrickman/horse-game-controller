@@ -14,11 +14,11 @@ REPORT_DESCRIPTOR = bytes((
     0x75, 0x10, 0x95, 0x03,  # Three 16-bit axes
     0x81, 0x02,              # Data, variable, absolute
     0x05, 0x09,              # Button
-    0x19, 0x01, 0x29, 0x03,  # Buttons 1..3
+    0x19, 0x01, 0x29, 0x04,  # Buttons 1..4
     0x15, 0x00, 0x25, 0x01,
-    0x75, 0x01, 0x95, 0x03,
+    0x75, 0x01, 0x95, 0x04,
     0x81, 0x02,
-    0x75, 0x05, 0x95, 0x01,  # Five padding bits
+    0x75, 0x04, 0x95, 0x01,  # Four padding bits
     0x81, 0x03,
     0xC0,
 ))
@@ -28,7 +28,7 @@ _reporter = None
 
 
 def pack_report(state: dict) -> bytes:
-    """Encode unsigned 16-bit X/Y/yaw and BOOTSEL/A/B boolean buttons."""
+    """Encode unsigned 16-bit X/Y/yaw and A/B/X/Y boolean buttons."""
     axes = []
     for name in ("x", "y", "yaw"):
         value = state[name]
@@ -36,7 +36,7 @@ def pack_report(state: dict) -> bytes:
             raise ValueError("HID axis %s must be an integer in 16-bit axis units" % name)
         axes.append(max(0, min(65535, value)))
     buttons = 0
-    for bit, name in enumerate(("button_bootsel", "button_a", "button_b")):
+    for bit, name in enumerate(("button_a", "button_b", "button_x", "button_y")):
         value = state[name]
         if not isinstance(value, bool):
             raise ValueError("HID button %s must be boolean" % name)

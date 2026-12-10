@@ -1,4 +1,4 @@
-"""Axis deadzones and rein steering settings."""
+"""Axis deadzones and controller settings."""
 
 import tkinter as tk
 from tkinter import ttk
@@ -58,7 +58,7 @@ class DeadzonePanel(ttk.Frame):
             self.readings[axis] = label
             self.values[axis].trace_add("write", lambda *_args, name=axis: self._changed(name))
 
-        steering = ttk.LabelFrame(axes, text="Rein steering axis")
+        steering = ttk.LabelFrame(axes, text="Steering and stirrup")
         steering.grid(row=1, column=1, sticky="nsew", padx=4, pady=4)
         self.rein_axis = tk.StringVar(value="x")
         self.axis_buttons = []
@@ -68,6 +68,16 @@ class DeadzonePanel(ttk.Frame):
             button.pack(anchor=tk.W, padx=8, pady=4)
             self.axis_buttons.append(button)
         self.rein_axis.trace_add("write", lambda *_args: self._changed())
+        tap_row = ttk.Frame(steering)
+        tap_row.pack(fill=tk.X, padx=8, pady=4)
+        ttk.Label(tap_row, text="Stirrup tap (HID 1-4):").pack(side=tk.LEFT)
+        self.stirrup_button = tk.StringVar(value="A")
+        self.tap_select = ttk.Combobox(
+            tap_row, textvariable=self.stirrup_button,
+            values=("A", "B", "X", "Y"), state="disabled", width=4,
+        )
+        self.tap_select.pack(side=tk.LEFT, padx=4)
+        self.stirrup_button.trace_add("write", lambda *_args: self._changed())
 
         buttons = ttk.Frame(self)
         buttons.pack(fill=tk.X, padx=8, pady=6)
@@ -86,6 +96,7 @@ class DeadzonePanel(ttk.Frame):
             slider.configure(state=tk.NORMAL if enabled else tk.DISABLED)
         for button in self.axis_buttons:
             button.configure(state=tk.NORMAL if enabled else tk.DISABLED)
+        self.tap_select.configure(state="readonly" if enabled else tk.DISABLED)
         self.save_button.configure(state=tk.NORMAL if enabled else tk.DISABLED)
         self.load_button.configure(
             state=tk.NORMAL if self.link.connected and idle else tk.DISABLED
@@ -147,6 +158,7 @@ class DeadzonePanel(ttk.Frame):
         for value in self.values.values():
             value.set(0)
         self.rein_axis.set("x")
+        self.stirrup_button.set("A")
         self._updating = False
         self.update_snapshot({}, {})
         self.status.configure(text="Connect to load settings.")
@@ -181,6 +193,7 @@ class DeadzonePanel(ttk.Frame):
                 axis: value.get() for axis, value in self.values.items()
             }
             data["rein_axis"] = self.rein_axis.get()
+            data["stirrup_button"] = self.stirrup_button.get().lower()
             self._send("save_deadzones", data)
 
     def _failed(self, error: str | None = None) -> None:
@@ -223,11 +236,19 @@ class DeadzonePanel(ttk.Frame):
             if rein_axis not in ("x", "yaw"):
                 self._failed("Controller returned an invalid rein axis.")
                 return
+            stirrup_button = msg.get("stirrup_button")
+            if stirrup_button is None:
+                self._failed("Controller firmware does not support stirrup button settings; update the firmware.")
+                return
+            if stirrup_button not in ("a", "b", "x", "y"):
+                self._failed("Controller returned an invalid stirrup button.")
+                return
             self._updating = True
             for axis in AXES:
                 self.values[axis].set(zones[axis])
                 self._draw(axis)
             self.rein_axis.set(rein_axis)
+            self.stirrup_button.set(stirrup_button.upper())
             self._updating = False
             self._loaded = True
         if self._timeout is not None:

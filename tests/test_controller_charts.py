@@ -134,10 +134,11 @@ class ControllerChartWidgetTests(unittest.TestCase):
         link.read_messages.return_value = [
             {"ok": True},
             {"cmd": "get_deadzones", "id": 1, "ok": True,
-             "deadzones": {"x": 10, "y": 5, "yaw": 3}, "rein_axis": "x"},
-            {"raw": {"x": 12, "button_bootsel": False}, "cal": {"x": 12}},
+             "deadzones": {"x": 10, "y": 5, "yaw": 3}, "rein_axis": "x",
+             "stirrup_button": "a"},
+            {"raw": {"x": 12, "button_a": False}, "cal": {"x": 12}},
             {"ok": True, "calibration": calibration},
-            {"raw": {"x": 34, "button_bootsel": True}, "cal": {"x": 34}},
+            {"raw": {"x": 34, "button_a": True}, "cal": {"x": 34}},
         ]
         with patch("companion_app.app.SerialLink", return_value=link):
             app = App()
@@ -152,7 +153,7 @@ class ControllerChartWidgetTests(unittest.TestCase):
             app.root.after_cancel(app._poll_timer)
             app._poll()
             link.read_messages.assert_called_once()
-            self.assertEqual(app.live.charts.state.buttons, {"button_bootsel": True})
+            self.assertEqual(app.live.charts.state.buttons, {"button_a": True})
             self.assertEqual(app.live.charts.state.axes["x"].samples[-1], (34.0, 34.0))
             self.assertEqual(app.deadzone.values["x"].get(), 10)
             self.assertEqual(app.deadzone.readings["x"].cget("text"),
@@ -178,7 +179,7 @@ class ControllerChartWidgetTests(unittest.TestCase):
         try:
             link.connected = True
             app._connect()
-            app.live.update_snapshot({"button_bootsel": True}, {})
+            app.live.update_snapshot({"button_a": True}, {})
             link.read_messages.side_effect = serial.SerialException("Device unplugged")
             app.root.after_cancel(app._poll_timer)
             with self.assertLogs("companion_app.app", level="ERROR"):
@@ -394,12 +395,13 @@ class ControllerChartWidgetTests(unittest.TestCase):
             self.assertFalse(panel._loaded)
             panel.handle_message({"cmd": "get_deadzones", "id": 1, "ok": True,
                                   "deadzones": {"x": 10, "y": 20, "yaw": 15},
-                                  "rein_axis": "yaw"})
+                                  "rein_axis": "yaw", "stirrup_button": "y"})
             self.root.update()
             self.assertEqual(panel.values["x"].get(), 10)
             self.assertEqual(panel.values["y"].get(), 20)
             self.assertEqual(panel.values["yaw"].get(), 15)
             self.assertEqual(panel.rein_axis.get(), "yaw")
+            self.assertEqual(panel.stirrup_button.get(), "Y")
             self.assertEqual(panel.status.cget("text"), "Settings loaded.")
             panel.update_snapshot({"x": 34000, "y": 1000, "yaw": 35000},
                                   {"x": 32768, "y": 0, "yaw": 32768})
@@ -420,6 +422,7 @@ class ControllerChartWidgetTests(unittest.TestCase):
             panel.sliders["x"].set(25)
             panel.sliders["yaw"].set(30)
             panel.rein_axis.set("x")
+            panel.stirrup_button.set("B")
             self.root.update()
             self.assertIn("Unsaved", panel.status.cget("text"))
             shaded_after = canvas.coords(canvas.find_all()[1])
@@ -428,7 +431,8 @@ class ControllerChartWidgetTests(unittest.TestCase):
             panel.save()
             self.assertEqual(link.send.call_args.args[0], {
                 "cmd": "save_deadzones", "id": 2,
-                "data": {"x": 25, "y": 20, "yaw": 30, "rein_axis": "x"},
+                "data": {"x": 25, "y": 20, "yaw": 30, "rein_axis": "x",
+                         "stirrup_button": "b"},
             })
             self.assertEqual(str(panel.save_button["state"]), "disabled")
             panel.handle_message({"cmd": "save_deadzones", "id": 2, "ok": True})
@@ -436,9 +440,10 @@ class ControllerChartWidgetTests(unittest.TestCase):
             panel.load()
             panel.handle_message({"cmd": "get_deadzones", "id": 3, "ok": True,
                                   "deadzones": {"x": 25, "y": 20, "yaw": 30},
-                                  "rein_axis": "x"})
+                                  "rein_axis": "x", "stirrup_button": "b"})
             self.assertEqual(panel.values["x"].get(), 25)
             self.assertEqual(panel.values["yaw"].get(), 30)
+            self.assertEqual(panel.stirrup_button.get(), "B")
         finally:
             panel.reset()
             panel.destroy()
@@ -452,13 +457,13 @@ class ControllerChartWidgetTests(unittest.TestCase):
             panel.load()
             panel.handle_message({"cmd": "get_deadzones", "id": 1, "ok": True,
                                   "deadzones": {"x": -1, "y": 0, "yaw": 0},
-                                  "rein_axis": "x"})
+                                  "rein_axis": "x", "stirrup_button": "a"})
             self.assertIn("invalid", panel.status.cget("text"))
             self.assertFalse(panel._loaded)
             panel.load()
             panel.handle_message({"cmd": "get_deadzones", "id": 2, "ok": True,
                                   "deadzones": {"x": 0, "y": 0, "yaw": 0},
-                                  "rein_axis": "x"})
+                                  "rein_axis": "x", "stirrup_button": "a"})
             panel.save()
             panel._failed()
             self.assertIn("may have succeeded", panel.status.cget("text"))
@@ -511,6 +516,26 @@ class ControllerChartWidgetTests(unittest.TestCase):
             panel.reset()
             panel.destroy()
 
+    def test_stirrup_button_rejects_missing_or_invalid_controller_setting(self):
+        link = Mock(connected=True)
+        link.send.return_value = True
+        panel = DeadzonePanel(self.root, link)
+        try:
+            for index, value in enumerate((None, "invalid"), start=1):
+                panel.load()
+                message = {"cmd": "get_deadzones", "id": index, "ok": True,
+                           "deadzones": {"x": 0, "y": 0, "yaw": 0}, "rein_axis": "x"}
+                if value is not None:
+                    message["stirrup_button"] = value
+                panel.handle_message(message)
+                self.assertFalse(panel._loaded)
+                self.assertEqual(str(panel.save_button["state"]), "disabled")
+                self.assertIn("update the firmware" if value is None else "invalid stirrup button",
+                              panel.status.cget("text"))
+        finally:
+            panel.reset()
+            panel.destroy()
+
     def test_deadzone_controls_fit_default_window(self):
         link = Mock(connected=False)
         link.list_ports.return_value = []
@@ -524,6 +549,7 @@ class ControllerChartWidgetTests(unittest.TestCase):
             bottom = root.winfo_rooty() + root.winfo_height()
             widgets = (*app.deadzone.sliders.values(), *app.deadzone.canvases.values(),
                        *app.deadzone.axis_buttons,
+                       app.deadzone.tap_select,
                        *app.deadzone.readings.values(), app.deadzone.save_button,
                        app.deadzone.load_button, app.deadzone.status)
             for widget in widgets:

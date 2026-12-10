@@ -26,3 +26,10 @@ HX711_TIMEOUT_MS = 1000
 
 # At full force, Y changes by this many 16-bit axis units per second.
 Y_AXIS_RATE_PER_SECOND = 32768
+
+# A quick stirrup press and release generates a configurable button tap.
+STIRRUP_TAP_PRESS_THRESHOLD = 3277
+STIRRUP_TAP_RELEASE_THRESHOLD = 1638
+STIRRUP_TAP_MAX_MS = 500
+STIRRUP_BUTTON_PRESS_MS = 40
+STIRRUP_BUTTON_RELEASE_MS = 20

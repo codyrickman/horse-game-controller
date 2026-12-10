@@ -107,6 +107,15 @@ class Calibration:
     def rein_axis(self) -> str:
         return self.validate_rein_axis(self.data.get("rein_axis", "x"))
 
+    @staticmethod
+    def validate_stirrup_button(button: object) -> str:
+        if not isinstance(button, str) or button not in ("a", "b", "x", "y"):
+            raise ValueError("Stirrup button must be a, b, x, or y")
+        return button
+
+    def stirrup_button(self) -> str:
+        return self.validate_stirrup_button(self.data.get("stirrup_button", "a"))
+
     def save_deadzones(self, data: dict, path: str) -> None:
         zones = self.validate_deadzones(data)
         if "yaw" not in data:
@@ -115,6 +124,8 @@ class Calibration:
         candidate["deadzones"] = zones
         if "rein_axis" in data:
             candidate["rein_axis"] = self.validate_rein_axis(data["rein_axis"])
+        if "stirrup_button" in data:
+            candidate["stirrup_button"] = self.validate_stirrup_button(data["stirrup_button"])
         Calibration(candidate).save(path)
         self.data = candidate
 

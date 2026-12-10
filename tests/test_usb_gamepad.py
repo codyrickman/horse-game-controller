@@ -52,10 +52,10 @@ def descriptors(data):
         offset += length
 
 
-def state(x=32768, y=32768, a=False, b=False, bootsel=False, yaw=32768):
+def state(x=32768, y=32768, a=False, b=False, x_button=False, y_button=False, yaw=32768):
     return {
-        "x": x, "y": y, "yaw": yaw, "button_bootsel": bootsel,
-        "button_a": a, "button_b": b,
+        "x": x, "y": y, "yaw": yaw, "button_a": a, "button_b": b,
+        "button_x": x_button, "button_y": y_button,
     }
 
 
@@ -143,22 +143,24 @@ class UsbGamepadTests(unittest.TestCase):
             offset += length + 1
         self.assertEqual(collection, (1, 5, 1))
         self.assertEqual(inputs[0], (1, 16, 3, 0, 65535, 2, [0x30, 0x31, 0x35]))
-        self.assertEqual(inputs[1][:6], (9, 1, 3, 0, 1, 2))
-        self.assertEqual(inputs[2][1:3], (5, 1))
+        self.assertEqual(inputs[1][:6], (9, 1, 4, 0, 1, 2))
+        self.assertEqual(inputs[2][1:3], (4, 1))
         self.assertEqual(inputs[2][5] & 1, 1)
         self.assertEqual(sum(item[1] * item[2] for item in inputs), 56)
         self.assertEqual(len(hid_report.pack_report(state())), 7)
 
     def test_packs_extremes_and_independent_buttons_with_zero_padding(self):
         self.assertEqual(hid_report.pack_report(state(0, 65535, True, yaw=123)),
-                         b"\0\0\xff\xff{\0\x02")
+                         b"\0\0\xff\xff{\0\x01")
         self.assertEqual(struct.unpack("<HHHB", hid_report.pack_report(state(a=False, b=True))),
+                         (32768, 32768, 32768, 2))
+        self.assertEqual(struct.unpack("<HHHB", hid_report.pack_report(state(x_button=True))),
                          (32768, 32768, 32768, 4))
-        self.assertEqual(struct.unpack("<HHHB", hid_report.pack_report(state(bootsel=True))),
-                         (32768, 32768, 32768, 1))
+        self.assertEqual(struct.unpack("<HHHB", hid_report.pack_report(state(y_button=True))),
+                         (32768, 32768, 32768, 8))
         self.assertEqual(struct.unpack("<HHHB", hid_report.pack_report(
-            state(-20, 70000, True, True, True, yaw=70000)
-        )), (0, 65535, 65535, 7))
+            state(-20, 70000, True, True, True, True, yaw=70000)
+        )), (0, 65535, 65535, 15))
 
     def test_rejects_invalid_report_values_explicitly(self):
         for value in (False, 0.5, float("nan"), "123"):
@@ -166,7 +168,7 @@ class UsbGamepadTests(unittest.TestCase):
                 hid_report.pack_report(state(x=value))
             with self.subTest(yaw=value), self.assertRaises(ValueError):
                 hid_report.pack_report(state(yaw=value))
-        for name in ("button_bootsel", "button_a", "button_b"):
+        for name in ("button_a", "button_b", "button_x", "button_y"):
             invalid = state()
             invalid[name] = 1
             with self.subTest(button=name), self.assertRaises(ValueError):
@@ -179,7 +181,7 @@ class UsbGamepadTests(unittest.TestCase):
         self.assertEqual(self.request(0x81, 6, 0x2100, 9), hid_report.HID_DESCRIPTOR)
         self.reporter.send(state(100, 200, True))
         self.assertEqual(self.request(0xA1, 1, 0x0100, 7),
-                         struct.pack("<HHHB", 100, 200, 32768, 2))
+                         struct.pack("<HHHB", 100, 200, 32768, 1))
         self.assertTrue(self.request(0x21, 0x0A, 0x0200))
         self.assertEqual(self.reporter.idle_rate, 0)
         self.assertTrue(self.request(0x21, 0x0A, 0x0200, stage=3))
@@ -218,7 +220,7 @@ class UsbGamepadTests(unittest.TestCase):
         self.assertTrue(self.reporter.transfer_complete(self.reporter.endpoint, 0, 7))
         self.assertTrue(self.reporter.send(state(300, 400, True)))
         self.assertEqual(self.usb.submit_xfer.call_args.args[1],
-                         struct.pack("<HHHB", 300, 400, 32768, 2))
+                         struct.pack("<HHHB", 300, 400, 32768, 1))
 
     def test_honors_idle_rate_and_sends_changed_state_without_waiting(self):
         self.open()
@@ -306,19 +308,16 @@ class UsbGamepadTests(unittest.TestCase):
         ):
             namespace["main"]()
         self.assertEqual(self.usb.submit_xfer.call_args.args[1],
-                         struct.pack("<HHHB", 100, 200, 32768, 2))
+                         struct.pack("<HHHB", 100, 200, 32768, 1))
         link.poll.assert_called_once_with(snapshot, snapshot, calibration, sensors)
 
-    def test_sensor_bootsel_press_release_maps_to_button_one(self):
-        rp2 = ModuleType("rp2")
-        rp2.bootsel_button = Mock(side_effect=(0, 1, 0))
+    def test_sensor_reads_each_load_cell(self):
         positive, negative, stirrup = Mock(), Mock(), Mock()
         positive.read.return_value = 1234
         negative.read.return_value = 1000
         stirrup.read.return_value = 0
         hx711_type = Mock(side_effect=(positive, negative, stirrup))
         with (
-            patch.dict(sys.modules, {"rp2": rp2}),
             patch.object(sensors, "ADC", Mock()),
             patch.object(sensors, "HX711", hx711_type),
         ):
@@ -329,10 +328,11 @@ class UsbGamepadTests(unittest.TestCase):
             call(4, 5, sensors.config.HX711_2_FULL_SCALE_COUNTS, sensors.config.HX711_2_DIRECTION),
             call(6, 7, sensors.config.HX711_3_FULL_SCALE_COUNTS, sensors.config.HX711_3_DIRECTION),
         ])
-        self.assertEqual([sample["button_bootsel"] for sample in snapshots], [False, True, False])
+        self.assertEqual((positive.read.call_count, negative.read.call_count, stirrup.read.call_count),
+                         (3, 3, 3))
         self.assertEqual(
             [struct.unpack("<HHHB", hid_report.pack_report(sample)) for sample in snapshots],
-            [(33002, 32768, 32768, 0), (33002, 32768, 32768, 1),
+            [(33002, 32768, 32768, 0), (33002, 32768, 32768, 0),
              (33002, 32768, 32768, 0)],
         )
 
@@ -409,6 +409,135 @@ class UsbGamepadTests(unittest.TestCase):
             self.assertEqual((raw["x"], raw["yaw"]), (40960, 32768))
             self.assertEqual(calibration.Calibration.load(comms.config.CALIBRATION_FILE).rein_axis(),
                              "x")
+
+    def test_quick_stirrup_release_emits_button_a_but_held_pressure_does_not(self):
+        rp2 = ModuleType("rp2")
+        rp2.bootsel_button = lambda: 0
+        right, left, stirrup = Mock(), Mock(), Mock()
+        right.read.return_value = left.read.return_value = 0
+        stirrup.sample = 100
+        stirrup.read.return_value = 3277
+        with (
+            patch.dict(sys.modules, {"rp2": rp2}),
+            patch.object(sensors, "ADC", Mock()),
+            patch.object(sensors, "HX711", Mock(side_effect=(right, left, stirrup))),
+        ):
+            device = sensors.Sensors()
+            self.assertFalse(device.read()["button_a"])
+            stirrup.read.return_value = 1638
+            self.assertFalse(device.read()["button_a"])  # Loaded at startup does not tap.
+            stirrup.read.return_value = 3276
+            self.assertFalse(device.read()["button_a"])
+            stirrup.read.return_value = 1638
+            self.assertFalse(device.read()["button_a"])
+            stirrup.read.return_value = 3277
+            self.assertFalse(device.read()["button_a"])
+            self.clock += 500
+            stirrup.read.return_value = 2000  # Between thresholds is not a release.
+            self.assertFalse(device.read()["button_a"])
+            stirrup.read.return_value = 1638
+            snapshot = device.read()
+            self.assertTrue(snapshot["button_a"])
+            self.assertEqual(hid_report.pack_report(snapshot)[-1] & 1, 1)
+            self.clock += 39
+            self.assertTrue(device.read()["button_a"])
+            self.clock += 1
+            self.assertFalse(device.read()["button_a"])
+            stirrup.read.return_value = 3277
+            device.read()
+            self.clock += 501
+            stirrup.read.return_value = 0
+            self.assertFalse(device.read()["button_a"])
+
+    def test_fast_successive_stirrup_taps_have_separate_hid_presses(self):
+        rp2 = ModuleType("rp2")
+        rp2.bootsel_button = lambda: 0
+        right, left, stirrup = Mock(), Mock(), Mock()
+        right.read.return_value = left.read.return_value = stirrup.read.return_value = 0
+        stirrup.sample = 0
+        with (
+            patch.dict(sys.modules, {"rp2": rp2}),
+            patch.object(sensors, "ADC", Mock()),
+            patch.object(sensors, "HX711", Mock(side_effect=(right, left, stirrup))),
+        ):
+            device = sensors.Sensors()
+            device.read()
+            self.clock = 10
+            stirrup.read.return_value = 5000
+            device.read()
+            self.clock = 20
+            stirrup.read.return_value = 0
+            first = device.read()
+            self.clock = 30
+            stirrup.read.return_value = 5000
+            device.read()
+            self.clock = 40
+            stirrup.read.return_value = 0
+            self.assertTrue(device.read()["button_a"])
+            self.clock = 60
+            between = device.read()
+            self.clock = 80
+            second = device.read()
+            self.clock = 120
+            final = device.read()
+        self.open()
+        sent = []
+        for sample in (first, between, second, final):
+            self.assertTrue(self.reporter.send(calibration.Calibration().apply(sample)))
+            sent.append(self.usb.submit_xfer.call_args.args[1][-1] & 1)
+            self.reporter.transfer_complete(self.reporter.endpoint, 0, hid_report.REPORT_SIZE)
+        self.assertEqual(sent, [1, 0, 1, 0])
+
+    def test_selected_stirrup_button_controls_hid_and_is_latched_for_each_tap(self):
+        stored = calibration.Calibration()
+        for bit, name in enumerate(("a", "b", "x", "y")):
+            with self.subTest(button=name):
+                stored.data["stirrup_button"] = name
+                right, left, stirrup = Mock(), Mock(), Mock()
+                right.read.return_value = left.read.return_value = stirrup.read.return_value = 0
+                stirrup.sample = 0
+                with (
+                    patch.object(sensors, "ADC", Mock()),
+                    patch.object(sensors, "HX711", Mock(side_effect=(right, left, stirrup))),
+                ):
+                    device = sensors.Sensors(stored)
+                    device.read()
+                    self.clock += 100
+                    stirrup.read.return_value = 5000
+                    device.read()
+                    self.clock += 100
+                    stirrup.read.return_value = 0
+                    pressed = device.read()
+                    self.assertEqual(hid_report.pack_report(stored.apply(pressed))[-1], 1 << bit)
+                    stored.data["stirrup_button"] = "b" if name == "a" else "a"
+                    self.assertEqual(hid_report.pack_report(device.read())[-1], 1 << bit)
+                    self.clock += 40
+                    self.assertEqual(hid_report.pack_report(device.read())[-1], 0)
+
+    def test_stirrup_disconnect_does_not_generate_tap_or_rearm_while_loaded(self):
+        rp2 = ModuleType("rp2")
+        rp2.bootsel_button = lambda: 0
+        right, left, stirrup = Mock(), Mock(), Mock()
+        right.read.return_value = left.read.return_value = stirrup.read.return_value = 0
+        stirrup.sample = 0
+        with (
+            patch.dict(sys.modules, {"rp2": rp2}),
+            patch.object(sensors, "ADC", Mock()),
+            patch.object(sensors, "HX711", Mock(side_effect=(right, left, stirrup))),
+        ):
+            device = sensors.Sensors()
+            device.read()
+            stirrup.read.return_value = 5000
+            device.read()
+            self.clock += 100
+            stirrup.sample = None
+            stirrup.read.return_value = 0
+            self.assertFalse(device.read()["button_a"])
+            stirrup.sample = 100
+            stirrup.read.return_value = 5000
+            self.assertFalse(device.read()["button_a"])
+            stirrup.read.return_value = 0
+            self.assertFalse(device.read()["button_a"])
 
     def test_stirrup_and_reins_change_y_over_time_and_hold_on_release(self):
         rp2 = ModuleType("rp2")
@@ -494,10 +623,10 @@ class UsbGamepadTests(unittest.TestCase):
         self.assertEqual(calibrated["y"], 16384)
         self.assertEqual(struct.unpack("<HHHB", hid_report.pack_report(calibrated))[1], 16384)
 
-    def test_desktop_sensor_snapshot_includes_unpressed_bootsel(self):
+    def test_desktop_sensor_snapshot_includes_unpressed_buttons(self):
         with patch.object(sensors, "ADC", None):
             snapshot = sensors.Sensors().read()
-        self.assertIs(snapshot["button_bootsel"], False)
+        self.assertTrue(all(not snapshot["button_" + name] for name in ("a", "b", "x", "y")))
         self.assertEqual(hid_report.pack_report(snapshot), bytes(7))
 
 
@@ -743,6 +872,12 @@ class ReinProtocolTests(unittest.TestCase):
         self.assertIn("Rein axis", result["error"])
         self.assertEqual(self.calibration.rein_axis(), "x")
 
+    def test_advanced_calibration_rejects_invalid_stirrup_button(self):
+        result = self.command({"cmd": "set_calibration", "data": {"stirrup_button": "z"}})
+        self.assertFalse(result["ok"])
+        self.assertIn("Stirrup button", result["error"])
+        self.assertEqual(self.calibration.stirrup_button(), "a")
+
     def test_capture_requires_both_sensors_and_returns_tagged_raw_readings(self):
         self.sensors.rein_readings.return_value = None
         result = self.command({"cmd": "capture_reins", "id": 3})
@@ -860,11 +995,11 @@ class DeadzoneTests(unittest.TestCase):
         )
         for raw_x, expected_x in cases:
             with self.subTest(raw_x=raw_x):
-                raw = state(x=raw_x, y=1234, bootsel=True)
+                raw = state(x=raw_x, y=1234, a=True)
                 result = stored.apply(raw)
                 self.assertEqual(result["x"], expected_x)
                 self.assertEqual(result["y"], 1234)
-                self.assertTrue(result["button_bootsel"])
+                self.assertTrue(result["button_a"])
                 self.assertEqual(raw["x"], raw_x)
         stored.data["deadzones"] = {"x": 0, "y": 99}
         self.assertEqual(stored.apply(state(1234, 0))["y"], 0)
@@ -925,6 +1060,53 @@ class DeadzoneTests(unittest.TestCase):
             self.assertEqual(stored.rein_axis(), "yaw")
             self.assertEqual(calibration.Calibration.load(path).rein_axis(), "yaw")
 
+    def test_stirrup_button_protocol_persists_and_preserves_legacy_settings(self):
+        stored = calibration.Calibration({
+            "reins": {"left": {"zero": 10, "medium": 20},
+                      "right": {"zero": 30, "medium": 40}},
+            "stirrups": {"left": {"zero": 5, "medium": 10}},
+            "deadzones": {"x": 2, "y": 3, "yaw": 4}, "rein_axis": "yaw",
+        })
+        link = comms.CompanionLink.__new__(comms.CompanionLink)
+
+        def command(message):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                link._handle(json.dumps(message), stored, Mock())
+            return json.loads(output.getvalue())
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "calibration.json")
+            with patch.object(comms.config, "CALIBRATION_FILE", path):
+                self.assertEqual(command({"cmd": "get_deadzones", "id": 1})["stirrup_button"], "a")
+                for name in ("a", "b", "x", "y"):
+                    response = command({"cmd": "save_deadzones", "id": 2,
+                                        "data": {"x": 2, "y": 3, "yaw": 4,
+                                                 "rein_axis": "yaw", "stirrup_button": name}})
+                    self.assertTrue(response["ok"])
+                    self.assertEqual(calibration.Calibration.load(path).stirrup_button(), name)
+                    self.assertEqual(command({"cmd": "get_deadzones", "id": 3})["stirrup_button"],
+                                     name)
+                response = command({"cmd": "save_deadzones", "id": 4, "data": {"x": 5, "y": 6}})
+                self.assertTrue(response["ok"])
+                loaded = calibration.Calibration.load(path)
+                self.assertEqual(loaded.stirrup_button(), "y")
+                self.assertEqual(loaded.rein_axis(), "yaw")
+                self.assertEqual(loaded.deadzones(), {"x": 5, "y": 6, "yaw": 4})
+                self.assertEqual(loaded.rein_calibration(), stored.rein_calibration())
+                self.assertEqual(loaded.stirrup_calibration(), stored.stirrup_calibration())
+                for bad in (None, "z", "", True, [], {}):
+                    with self.subTest(value=bad):
+                        result = command({"cmd": "save_deadzones", "id": 5,
+                                          "data": {"x": 0, "y": 0, "stirrup_button": bad}})
+                        self.assertFalse(result["ok"])
+                with patch.object(calibration.Calibration, "save", side_effect=OSError("disk full")):
+                    result = command({"cmd": "save_deadzones", "id": 6,
+                                      "data": {"x": 0, "y": 0, "stirrup_button": "a"}})
+                self.assertFalse(result["ok"])
+                self.assertEqual(stored.stirrup_button(), "y")
+                self.assertEqual(calibration.Calibration.load(path).stirrup_button(), "y")
+
     def test_save_deadzones_validates_persists_and_preserves_reins(self):
         reins = {"left": {"zero": 10, "medium": 20},
                  "right": {"zero": 30, "medium": 40}}
@@ -945,6 +1127,7 @@ class DeadzoneTests(unittest.TestCase):
                     "cmd": "get_deadzones", "id": 1, "ok": True,
                     "deadzones": {"x": 0, "y": 0, "yaw": 0},
                     "rein_axis": "x",
+                    "stirrup_button": "a",
                 })
                 self.assertEqual(command({
                     "cmd": "save_deadzones", "id": 2, "data": {"x": 10, "y": 25},
@@ -955,7 +1138,7 @@ class DeadzoneTests(unittest.TestCase):
                 self.assertEqual(stored.apply(state(32768, 32768 + 8191))["y"], 32768)
                 self.assertEqual(
                     struct.unpack("<HHHB", hid_report.pack_report(stored.apply(
-                        state(29492, 40959, bootsel=True)
+                        state(29492, 40959, a=True)
                     ))), (32768, 32768, 32768, 1),
                 )
                 for bad in (-1, 100, True, 2.5, None):
