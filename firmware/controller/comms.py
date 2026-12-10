@@ -13,8 +13,8 @@ Protocol (newline-delimited JSON):
   {"cmd": "save_reins", "data": {...}}    -> persist rein calibration
   {"cmd": "capture_stirrup"}              -> signed left stirrup HX711 reading
   {"cmd": "save_stirrup", "data": {...}}  -> persist left stirrup calibration
-  {"cmd": "get_deadzones"}                -> read axis deadzones
-  {"cmd": "save_deadzones", "data": {...}} -> persist axis deadzones
+  {"cmd": "get_deadzones"}                -> read deadzones and rein axis
+  {"cmd": "save_deadzones", "data": {...}} -> persist deadzones and optional rein axis
   {"cmd": "reset_controller"}             -> acknowledge and reboot
 """
 
@@ -75,6 +75,8 @@ class CompanionLink:
                     raise ValueError("Calibration must be an object")
                 if "deadzones" in data:
                     calibration.validate_deadzones(data["deadzones"])
+                if "rein_axis" in data:
+                    calibration.validate_rein_axis(data["rein_axis"])
             except ValueError as error:
                 print(json.dumps({"ok": False, "error": str(error)}))
             else:
@@ -117,12 +119,13 @@ class CompanionLink:
         elif cmd == "get_deadzones":
             try:
                 zones = calibration.deadzones()
+                rein_axis = calibration.rein_axis()
             except ValueError as error:
                 print(json.dumps({"cmd": cmd, "id": msg.get("id"),
                                   "ok": False, "error": str(error)}))
             else:
                 print(json.dumps({"cmd": cmd, "id": msg.get("id"),
-                                  "ok": True, "deadzones": zones}))
+                                  "ok": True, "deadzones": zones, "rein_axis": rein_axis}))
         elif cmd == "save_deadzones":
             try:
                 calibration.save_deadzones(msg.get("data"), config.CALIBRATION_FILE)

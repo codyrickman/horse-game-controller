@@ -1,9 +1,11 @@
-"""Visual deadzone settings for the controller's X and Y axes."""
+"""Axis deadzones and rein steering settings."""
 
 import tkinter as tk
 from tkinter import ttk
 
 from companion_app.serial_link import SerialLink
+
+AXES = ("x", "y", "yaw")
 
 
 class DeadzonePanel(ttk.Frame):
@@ -33,9 +35,13 @@ class DeadzonePanel(ttk.Frame):
             wraplength=590,
         ).pack(fill=tk.X, padx=8)
 
-        for axis in ("x", "y"):
-            group = ttk.LabelFrame(self, text=axis.upper() + " axis")
-            group.pack(fill=tk.X, padx=8, pady=4)
+        axes = ttk.Frame(self)
+        axes.pack(fill=tk.X, padx=4)
+        axes.columnconfigure(0, weight=1)
+        axes.columnconfigure(1, weight=1)
+        for index, axis in enumerate(AXES):
+            group = ttk.LabelFrame(axes, text=axis.upper() + " axis")
+            group.grid(row=index // 2, column=index % 2, sticky="nsew", padx=4, pady=4)
             self.values[axis] = tk.IntVar(value=0)
             slider = tk.Scale(
                 group, from_=0, to=99, orient=tk.HORIZONTAL, resolution=1,
@@ -43,7 +49,7 @@ class DeadzonePanel(ttk.Frame):
             )
             slider.pack(fill=tk.X, padx=4)
             self.sliders[axis] = slider
-            canvas = tk.Canvas(group, height=28, background="white", highlightthickness=0)
+            canvas = tk.Canvas(group, width=200, height=28, background="white", highlightthickness=0)
             canvas.pack(fill=tk.X, padx=8)
             canvas.bind("<Configure>", lambda _event, name=axis: self._draw(name))
             self.canvases[axis] = canvas
@@ -52,13 +58,24 @@ class DeadzonePanel(ttk.Frame):
             self.readings[axis] = label
             self.values[axis].trace_add("write", lambda *_args, name=axis: self._changed(name))
 
+        steering = ttk.LabelFrame(axes, text="Rein steering axis")
+        steering.grid(row=1, column=1, sticky="nsew", padx=4, pady=4)
+        self.rein_axis = tk.StringVar(value="x")
+        self.axis_buttons = []
+        for value, label in (("x", "X"), ("yaw", "Yaw (Rz)")):
+            button = ttk.Radiobutton(steering, text=label, value=value,
+                                     variable=self.rein_axis)
+            button.pack(anchor=tk.W, padx=8, pady=4)
+            self.axis_buttons.append(button)
+        self.rein_axis.trace_add("write", lambda *_args: self._changed())
+
         buttons = ttk.Frame(self)
         buttons.pack(fill=tk.X, padx=8, pady=6)
         self.load_button = ttk.Button(buttons, text="Reload", command=self.load)
         self.load_button.pack(side=tk.LEFT, padx=(0, 4))
-        self.save_button = ttk.Button(buttons, text="Save Deadzones", command=self.save)
+        self.save_button = ttk.Button(buttons, text="Save Settings", command=self.save)
         self.save_button.pack(side=tk.LEFT)
-        self.status = ttk.Label(self, text="Connect to load deadzones.", wraplength=590)
+        self.status = ttk.Label(self, text="Connect to load settings.", wraplength=590)
         self.status.pack(fill=tk.X, padx=8)
         self._update_controls()
 
@@ -67,15 +84,18 @@ class DeadzonePanel(ttk.Frame):
         enabled = self.link.connected and idle and self._loaded
         for slider in self.sliders.values():
             slider.configure(state=tk.NORMAL if enabled else tk.DISABLED)
+        for button in self.axis_buttons:
+            button.configure(state=tk.NORMAL if enabled else tk.DISABLED)
         self.save_button.configure(state=tk.NORMAL if enabled else tk.DISABLED)
         self.load_button.configure(
             state=tk.NORMAL if self.link.connected and idle else tk.DISABLED
         )
 
-    def _changed(self, axis: str) -> None:
-        self._draw(axis)
+    def _changed(self, axis: str | None = None) -> None:
+        if axis is not None:
+            self._draw(axis)
         if self._loaded and not self._updating:
-            self.status.configure(text="Unsaved changes. Select Save Deadzones to apply.")
+            self.status.configure(text="Unsaved changes. Select Save Settings to apply.")
 
     def _draw(self, axis: str) -> None:
         canvas = self.canvases[axis]
@@ -103,13 +123,13 @@ class DeadzonePanel(ttk.Frame):
 
     def update_snapshot(self, raw: dict, cal: dict) -> None:
         for source, target in ((raw, self._raw), (cal, self._cal)):
-            for axis in ("x", "y"):
+            for axis in AXES:
                 value = source.get(axis)
                 if type(value) is int and 0 <= value <= 65535:
                     target[axis] = value
                 else:
                     target.pop(axis, None)
-        for axis in ("x", "y"):
+        for axis in AXES:
             raw_value = str(self._raw[axis]) if axis in self._raw else "unavailable"
             cal_value = str(self._cal[axis]) if axis in self._cal else "unavailable"
             self.readings[axis].configure(text=f"Raw: {raw_value}   Controller: {cal_value}")
@@ -126,9 +146,10 @@ class DeadzonePanel(ttk.Frame):
         self._updating = True
         for value in self.values.values():
             value.set(0)
+        self.rein_axis.set("x")
         self._updating = False
         self.update_snapshot({}, {})
-        self.status.configure(text="Connect to load deadzones.")
+        self.status.configure(text="Connect to load settings.")
         self._update_controls()
 
     def _send(self, command: str, data: dict | None = None) -> None:
@@ -148,7 +169,7 @@ class DeadzonePanel(ttk.Frame):
             return
         self._pending = (command, self._request_id)
         self._timeout = self.after(2000, self._failed)
-        self.status.configure(text="Reading deadzones..." if data is None else "Saving deadzones...")
+        self.status.configure(text="Reading settings..." if data is None else "Saving settings...")
         self._update_controls()
 
     def load(self) -> None:
@@ -156,7 +177,11 @@ class DeadzonePanel(ttk.Frame):
 
     def save(self) -> None:
         if self._loaded:
-            self._send("save_deadzones", {axis: value.get() for axis, value in self.values.items()})
+            data: dict[str, int | str] = {
+                axis: value.get() for axis, value in self.values.items()
+            }
+            data["rein_axis"] = self.rein_axis.get()
+            self._send("save_deadzones", data)
 
     def _failed(self, error: str | None = None) -> None:
         if self._timeout is not None:
@@ -182,22 +207,33 @@ class DeadzonePanel(ttk.Frame):
         command = self._pending[0]
         if command == "get_deadzones":
             zones = msg.get("deadzones")
+            if isinstance(zones, dict) and "yaw" not in zones:
+                self._failed("Controller firmware does not support yaw deadzones; update the firmware.")
+                return
             if not isinstance(zones, dict) or any(
                 type(zones.get(axis)) is not int or not 0 <= zones[axis] <= 99
-                for axis in ("x", "y")
+                for axis in AXES
             ):
                 self._failed("Controller returned invalid deadzones.")
                 return
+            rein_axis = msg.get("rein_axis")
+            if rein_axis is None:
+                self._failed("Controller firmware does not support rein axis settings; update the firmware.")
+                return
+            if rein_axis not in ("x", "yaw"):
+                self._failed("Controller returned an invalid rein axis.")
+                return
             self._updating = True
-            for axis in ("x", "y"):
+            for axis in AXES:
                 self.values[axis].set(zones[axis])
                 self._draw(axis)
+            self.rein_axis.set(rein_axis)
             self._updating = False
             self._loaded = True
         if self._timeout is not None:
             self.after_cancel(self._timeout)
         self._timeout = None
         self._pending = None
-        self.status.configure(text="Deadzones loaded." if command == "get_deadzones"
-                              else "Deadzones saved and applied.")
+        self.status.configure(text="Settings loaded." if command == "get_deadzones"
+                              else "Settings saved and applied.")
         self._update_controls()

@@ -127,28 +127,32 @@ Connect the controller and use **Left stirrup calibration** in the
 3. Select **Save and Restart**, then reconnect after the controller restarts.
 
 Calibration determines the sensor's polarity and persists across resets and
-firmware flashes. Holding the stirrup increases Y over time; pulling both
-reins decreases it. Releasing the controls holds Y at its last value, and
+firmware flashes. Holding the stirrup decreases Y over time; pulling both
+reins increases it. Releasing the controls holds Y at its last value, and
 the first 5% of calibrated stirrup force is ignored to limit noise drift.
 
 The advanced JSON editor is separate from these workflows. Its legacy write
 command changes the in-memory calibration data only; use the wizards to
 persist and apply load-cell calibration.
 
-## Set axis deadzones
+## Set rein steering and axis deadzones
 
-Flash the current firmware, connect the controller, and open **Deadzones**.
-The saved X and Y settings load automatically; use **Reload** to discard
+Flash the current firmware, connect the controller, and open **Controls**.
+Choose **X** or **Yaw (Rz)** for rein steering. The selected axis follows the
+rein difference and returns to center on release; the other stays centered.
+X is the default when no setting has been saved. Both reins still affect Y.
+The saved steering and X, Y, and yaw deadzone settings load automatically;
+use **Reload** to discard
 unsaved edits. Adjust each slider from 0 to 99% of that axis's travel from
 center. The shaded region shows the proposed deadzone, the blue marker shows
 the latest raw input, and the orange marker shows the controller's current
 output using its saved setting. Markers update while streaming is enabled;
 when paused they retain the last readings.
 
-Select **Save Deadzones** to write both settings to the controller. They apply
+Select **Save Settings** to write the steering choice and deadzones to the controller. They apply
 immediately without a restart and persist across resets and firmware flashes.
 Values inside the region map to center (32768), while each remaining half-axis
-is rescaled to retain full travel. Both axes use center 32768; Y starts there
+is rescaled to retain full travel. All axes use center 32768; Y starts there
 but holds its last position after the controls are released. A saved deadzone
 also changes the output produced by a medium-force rein calibration.
 
@@ -229,7 +233,7 @@ installation. Building a wheel does not create a Windows or Linux executable.
 - `src/companion_app/live_view.py` – live sensor data tab.
 - `src/companion_app/charts.py` – dynamically discovered controller charts.
 - `src/companion_app/calibration.py` – calibration read/edit/write tab.
-- `src/companion_app/deadzone.py` – visual X/Y deadzone settings.
+- `src/companion_app/deadzone.py` – rein steering and visual X/Y/yaw deadzone settings.
 
 ## Controller charts
 

@@ -86,8 +86,8 @@ class Calibration:
         if not isinstance(data, dict):
             raise ValueError("Deadzones must be an object")
         result = {}
-        for axis in ("x", "y"):
-            value = data.get(axis)
+        for axis in ("x", "y", "yaw"):
+            value = data.get(axis, 0) if axis == "yaw" else data.get(axis)
             if type(value) is not int or not 0 <= value <= 99:
                 raise ValueError("%s deadzone must be an integer from 0 to 99" % axis)
             result[axis] = value
@@ -95,13 +95,26 @@ class Calibration:
 
     def deadzones(self) -> dict:
         if "deadzones" not in self.data:
-            return {"x": 0, "y": 0}
+            return {"x": 0, "y": 0, "yaw": 0}
         return self.validate_deadzones(self.data["deadzones"])
+
+    @staticmethod
+    def validate_rein_axis(axis: object) -> str:
+        if not isinstance(axis, str) or axis not in ("x", "yaw"):
+            raise ValueError("Rein axis must be x or yaw")
+        return axis
+
+    def rein_axis(self) -> str:
+        return self.validate_rein_axis(self.data.get("rein_axis", "x"))
 
     def save_deadzones(self, data: dict, path: str) -> None:
         zones = self.validate_deadzones(data)
+        if "yaw" not in data:
+            zones["yaw"] = self.deadzones()["yaw"]
         candidate = dict(self.data)
         candidate["deadzones"] = zones
+        if "rein_axis" in data:
+            candidate["rein_axis"] = self.validate_rein_axis(data["rein_axis"])
         Calibration(candidate).save(path)
         self.data = candidate
 

@@ -42,7 +42,7 @@ The firmware exposes a newline-delimited JSON protocol over the USB
 CDC serial port (see `firmware/controller/comms.py`), which the
 companion app uses for calibration and live data streaming. Gameplay
 input is reported separately as a USB HID gamepad on the same composite USB
-device (two axes and three button slots, with onboard BOOTSEL as button 1).
+device (X, Y, and yaw axes and three button slots, with onboard BOOTSEL as button 1).
 X combines HX711 load cells on GP2/GP3 and GP4/GP5; button slots A/B are
 currently disabled. A third HX711 on GP6/GP7 reads the left stirrup and
 changes Y over time.

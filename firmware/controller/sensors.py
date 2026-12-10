@@ -78,6 +78,7 @@ class Sensors:
     """Reads raw sensor values from the controller hardware."""
 
     def __init__(self, calibration=None):
+        self._calibration = calibration
         if ADC is not None:
             from rp2 import bootsel_button  # type: ignore[import-not-found]
 
@@ -99,7 +100,7 @@ class Sensors:
                 config.HX711_3_FULL_SCALE_COUNTS, config.HX711_3_DIRECTION,
                 stirrup,
             )
-            self._y_milli = 32768 * 1000
+            self._y_milli = 32767 * 1000  # Inverted output starts at 32768.
             self._last_y_at = time.ticks_ms()
         else:
             self._hx711 = self._hx711_2 = self._hx711_3 = None
@@ -130,14 +131,15 @@ class Sensors:
         """Return a snapshot of raw sensor values."""
         if self._hx711 is None:
             return {
-                "x": 0, "y": 0, "button_bootsel": False,
+                "x": 0, "y": 0, "yaw": 0, "button_bootsel": False,
                 "button_a": False, "button_b": False,
             }
         assert self._bootsel_button is not None
         right = self._hx711.read()
         left = self._hx711_2.read()
         stirrup = self._hx711_3.read()
-        x = 32768 + right - left
+        rein_value = max(0, min(65535, 32768 + right - left))
+        rein_axis = self._calibration.rein_axis() if self._calibration is not None else "x"
         both_pulled = max(0, min(left, right) - FORCE_THRESHOLD)
         stirrup_force = max(0, min(stirrup, 32768) - FORCE_THRESHOLD)
         stirrup_force = stirrup_force * 32768 // (32768 - FORCE_THRESHOLD)
@@ -151,8 +153,9 @@ class Sensors:
         )
 
         return {
-            "x": max(0, min(65535, x)),
-            "y": self._y_milli // 1000,
+            "x": rein_value if rein_axis == "x" else 32768,
+            "y": 65535 - self._y_milli // 1000,
+            "yaw": rein_value if rein_axis == "yaw" else 32768,
             "button_bootsel": bool(self._bootsel_button()),
             "button_a": False,
             "button_b": False,

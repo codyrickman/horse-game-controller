@@ -81,27 +81,30 @@ documentation. Do not feed 5 V logic into the Pico GPIO pins.
 
 Use the companion app's **Calibration** tab to capture neutral, medium left
 rein, and medium right rein readings, then save and restart the controller.
-Each captured medium force maps to half of the corresponding X-axis travel.
+Each captured medium force maps to half of the selected steering-axis travel.
 The neutral and medium readings are stored in `calibration.json`, preserved
 across resets and firmware flashes, and used even if a rein is loaded at
 startup. The captured readings also determine each sensor's polarity.
 
 Without saved rein calibration, each HX711's first available channel A,
 gain 128 sample after startup establishes its own zero, so leave both load
-cells unloaded while powering up or resetting. X is centered at 32768 with no
+cells unloaded while powering up or resetting. Steering is centered at 32768 with no
 load. The first cell contributes positively and the second negatively; their
 contributions are summed and the result is clipped to the HID range of
 0..65535. Equal contributions cancel.
+The companion's **Controls** tab selects either X (default) or yaw for rein
+steering. The selected axis returns to center when released; the other stays
+centered. X and yaw have independently configurable deadzones.
 
 For the uncalibrated fallback, set `HX711_FULL_SCALE_COUNTS` and
 `HX711_2_FULL_SCALE_COUNTS` in `config.py`
 to each cell's count change at the desired full deflection (default 1,000,000).
 Reduce a span for greater sensitivity or increase it to avoid early saturation.
-If loading a cell does not move X in its intended direction, set its
+If loading a cell does not move steering in its intended direction, set its
 `HX711_DIRECTION` or `HX711_2_DIRECTION` to `-1` to reverse its electrical
 polarity. Reflash after changing these settings. Saved rein calibration
-overrides these span and direction settings. This is a relative axis, not
-a weight measurement.
+overrides these span and direction settings. This is a steering input, not a
+weight measurement.
 
 Calibrate the stirrup separately in the companion's **Calibration** tab by
 capturing released and medium-force readings, then saving and restarting.
@@ -109,8 +112,8 @@ Its zero and polarity are saved alongside the reins. Without saved stirrup
 calibration, the first available sample sets zero; leave it unloaded at
 startup and tune `HX711_3_FULL_SCALE_COUNTS` and `HX711_3_DIRECTION` as needed.
 
-Y starts at 32768 on boot. Holding the stirrup changes Y upward over time;
-pulling both reins changes it downward, using the weaker rein's force.
+Y starts at 32768 on boot. Holding the stirrup decreases Y over time;
+pulling both reins increases it, using the weaker rein's force.
 Releasing all controls holds the last value. The opposing forces combine and
 Y is limited to 0..65535. The first 5% of calibrated stirrup force is ignored
 to suppress drift; both-rein braking uses the same threshold. At full stirrup
@@ -132,12 +135,13 @@ The composite device provides both interfaces at once:
 - **HID gamepad** for native Windows and Linux input drivers. No custom host
   driver or running companion app is required for gameplay.
 
-The gamepad reports `x` and `y` as unsigned 16-bit values (`0..65535`).
-X is centered and scaled from both reins; Y accumulates from stirrup and
-both-rein input.
+The gamepad reports `x`, `y`, and `yaw` as unsigned 16-bit values (`0..65535`).
+The selected X or yaw axis follows the centered, proportional rein difference;
+the other remains centered. Y accumulates from stirrup and both-rein input.
+Yaw is exposed as the HID Rz axis (an absolute axis that returns to center).
 The onboard BOOTSEL button (`button_bootsel`) is button 1; `button_a` and
 `button_b` are disabled but retain their positions as buttons 2 and 3.
-Each five-byte report contains little-endian X/Y followed by
+Each seven-byte report contains little-endian X/Y/yaw followed by
 the three button bits and five zero padding bits. Missing or incorrectly typed
 controls are errors; integer axis values outside the HID range are clipped.
 The HID report descriptor and packing live together in `controller/hid_report.py`;
@@ -152,12 +156,14 @@ serial outside the USB callback and retried. USB resets clear pending transfers.
 The runtime HID interface and endpoint are allocated after the built-in CDC
 resources so their descriptors do not conflict.
 
-The companion's **Deadzones** tab saves independent X/Y neutral regions to
+The companion's **Controls** tab saves the selected rein axis and independent
+X/Y/yaw neutral regions to
 `calibration.json`. Each is 0..99% of the travel from center 32768; values
 inside it report center, and values outside it are rescaled to the full 16-bit
-range. The saved settings apply immediately and persist across resets.
+range. The saved settings apply immediately and persist across resets. Existing
+calibration files without a rein-axis setting default to X.
 The companion stream retains pre-deadzone values in `raw`; `cal` and HID
-reports contain the deadzone-adjusted values. Without saved settings, both
+reports contain the deadzone-adjusted values. Without saved settings, all
 deadzones are 0 and axis behavior is unchanged. The Y deadzone is centered
 at 32768, even though Y holds its current position after the controls are released.
 

@@ -38,7 +38,7 @@ class App:
         self.deadzone = DeadzonePanel(notebook, self.link)
         notebook.add(self.live, text="Live Data")
         notebook.add(self.calibration, text="Calibration")
-        notebook.add(self.deadzone, text="Deadzones")
+        notebook.add(self.deadzone, text="Controls")
 
         ttk.Label(self.root, textvariable=self.status, anchor=tk.W).pack(
             fill=tk.X, side=tk.BOTTOM
