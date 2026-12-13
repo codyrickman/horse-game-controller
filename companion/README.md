@@ -141,9 +141,18 @@ The advanced JSON editor is separate from these workflows. Its legacy write
 command changes the in-memory calibration data only; use the wizards to
 persist and apply load-cell calibration.
 
-## Set rein steering and axis deadzones
+## Set inputs, rein steering, and axis deadzones
 
 Flash the current firmware, connect the controller, and open **Controls**.
+Uncheck **Reins enabled** or **Stirrup enabled** to ignore that input for
+gameplay. Disabling the reins centers steering and stops rein braking;
+disabling the stirrup stops its Y movement and button taps. Y otherwise holds
+its current position. The sensors are still read for calibration and report
+connection errors. Release the stirrup after re-enabling it before making a
+new tap; held pressure can affect Y immediately. Live Values and Charts show
+the resulting controller inputs, not the disabled sensors' individual forces.
+Both inputs are enabled by default.
+
 Choose **X** or **Yaw (Rz)** for rein steering. The selected axis follows the
 rein difference and returns to center on release; the other stays centered.
 X is the default when no setting has been saved. Both reins still affect Y.
@@ -155,7 +164,7 @@ the latest raw input, and the orange marker shows the controller's current
 output using its saved setting. Markers update while streaming is enabled;
 when paused they retain the last readings.
 
-Select **Save Settings** to write the steering choice and deadzones to the controller. They apply
+Select **Save Settings** to write the input switches, steering choice and deadzones to the controller. They apply
 immediately without a restart and persist across resets and firmware flashes.
 Values inside the region map to center (32768), while each remaining half-axis
 is rescaled to retain full travel. All axes use center 32768; Y starts there

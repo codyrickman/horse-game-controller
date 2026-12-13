@@ -6,6 +6,7 @@ from tkinter import ttk
 from companion_app.serial_link import SerialLink
 
 AXES = ("x", "y", "yaw")
+INPUTS = ("reins", "stirrup")
 
 
 class DeadzonePanel(ttk.Frame):
@@ -78,6 +79,17 @@ class DeadzonePanel(ttk.Frame):
         )
         self.tap_select.pack(side=tk.LEFT, padx=4)
         self.stirrup_button.trace_add("write", lambda *_args: self._changed())
+        input_row = ttk.Frame(steering)
+        input_row.pack(fill=tk.X, padx=4, pady=4)
+        self.enabled_inputs: dict[str, tk.BooleanVar] = {}
+        self.input_checks: list[ttk.Checkbutton] = []
+        for name, label in (("reins", "Reins enabled"), ("stirrup", "Stirrup enabled")):
+            variable = tk.BooleanVar(value=True)
+            self.enabled_inputs[name] = variable
+            check = ttk.Checkbutton(input_row, text=label, variable=variable)
+            check.pack(side=tk.LEFT)
+            self.input_checks.append(check)
+            variable.trace_add("write", lambda *_args: self._changed())
 
         buttons = ttk.Frame(self)
         buttons.pack(fill=tk.X, padx=8, pady=6)
@@ -96,6 +108,8 @@ class DeadzonePanel(ttk.Frame):
             slider.configure(state=tk.NORMAL if enabled else tk.DISABLED)
         for button in self.axis_buttons:
             button.configure(state=tk.NORMAL if enabled else tk.DISABLED)
+        for check in self.input_checks:
+            check.configure(state=tk.NORMAL if enabled else tk.DISABLED)
         self.tap_select.configure(state="readonly" if enabled else tk.DISABLED)
         self.save_button.configure(state=tk.NORMAL if enabled else tk.DISABLED)
         self.load_button.configure(
@@ -159,6 +173,8 @@ class DeadzonePanel(ttk.Frame):
             value.set(0)
         self.rein_axis.set("x")
         self.stirrup_button.set("A")
+        for value in self.enabled_inputs.values():
+            value.set(True)
         self._updating = False
         self.update_snapshot({}, {})
         self.status.configure(text="Connect to load settings.")
@@ -189,11 +205,14 @@ class DeadzonePanel(ttk.Frame):
 
     def save(self) -> None:
         if self._loaded:
-            data: dict[str, int | str] = {
+            data: dict = {
                 axis: value.get() for axis, value in self.values.items()
             }
             data["rein_axis"] = self.rein_axis.get()
             data["stirrup_button"] = self.stirrup_button.get().lower()
+            data["enabled_inputs"] = {
+                name: value.get() for name, value in self.enabled_inputs.items()
+            }
             self._send("save_deadzones", data)
 
     def _failed(self, error: str | None = None) -> None:
@@ -243,12 +262,22 @@ class DeadzonePanel(ttk.Frame):
             if stirrup_button not in ("a", "b", "x", "y"):
                 self._failed("Controller returned an invalid stirrup button.")
                 return
+            enabled_inputs = msg.get("enabled_inputs")
+            if enabled_inputs is None:
+                self._failed("Controller firmware does not support input settings; update the firmware.")
+                return
+            if (not isinstance(enabled_inputs, dict) or set(enabled_inputs) != set(INPUTS)
+                    or any(type(enabled_inputs[name]) is not bool for name in INPUTS)):
+                self._failed("Controller returned invalid input settings.")
+                return
             self._updating = True
             for axis in AXES:
                 self.values[axis].set(zones[axis])
                 self._draw(axis)
             self.rein_axis.set(rein_axis)
             self.stirrup_button.set(stirrup_button.upper())
+            for name in INPUTS:
+                self.enabled_inputs[name].set(enabled_inputs[name])
             self._updating = False
             self._loaded = True
         if self._timeout is not None:
