@@ -513,6 +513,33 @@ class UsbGamepadTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "30 seconds"):
                 device.finish_stirrup_capture()
 
+    def test_live_stirrup_capture_streams_samples_and_sensor_failure_once(self):
+        rein_right, rein_left, stirrup_left, stirrup_right = (Mock() for _ in range(4))
+        for cell in (rein_right, rein_left, stirrup_left, stirrup_right):
+            cell.read.return_value = 0
+            cell.sample = 0
+        with (
+            patch.object(sensors, "ADC", Mock()),
+            patch.object(sensors, "HX711", Mock(
+                side_effect=(rein_right, rein_left, stirrup_left, stirrup_right)
+            )),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            device = sensors.Sensors()
+            device.start_stirrup_capture(42)
+            stirrup_left.sample, stirrup_right.sample = 100, -200
+            device.read()
+            self.clock += 50
+            stirrup_right.sample = None
+            device.read()
+            device.read()
+        messages = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(messages[0], {"event": "stirrup_sample", "id": 42,
+                                       "sample": [100, -200]})
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(messages[1]["id"], 42)
+        self.assertIn("connected", messages[1]["error"])
+
     def test_saved_stirrup_calibration_initializes_each_sensor_independently(self):
         stored = calibration.Calibration({
             "stirrups": {
@@ -1424,6 +1451,10 @@ class ReinProtocolTests(unittest.TestCase):
         self.assertEqual(self.command({"cmd": "capture_stirrups", "id": 1})["readings"],
                          {"left": -10, "right": 20})
         self.assertTrue(self.command({"cmd": "start_stirrup_capture", "id": 2})["ok"])
+        self.assertTrue(self.command(
+            {"cmd": "start_stirrup_capture", "id": 20, "live": True}
+        )["ok"])
+        self.sensors.start_stirrup_capture.assert_called_with(20)
         self.sensors.finish_stirrup_capture.return_value = [[-10, 20], [30, 40]]
         self.assertEqual(self.command({"cmd": "finish_stirrup_capture", "id": 3})["samples"],
                          [[-10, 20], [30, 40]])

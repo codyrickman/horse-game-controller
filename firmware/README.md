@@ -144,9 +144,11 @@ overrides these span and direction settings. This is a steering input, not a
 weight measurement.
 
 Calibrate both stirrups in the companion's **Calibration** tab. Capture neutral
-with both released, then record five simultaneous taps, releasing between taps.
-Save and restart. Each sensor's zero, polarity, and average tap peak are saved
-alongside the reins. Each average peak maps to half of its full-scale force.
+with both released, capture a full press of the left and then the right stirrup,
+then record five simultaneous taps, releasing both between taps. The app counts
+the taps and automatically saves and restarts after the fifth. Each sensor's
+zero and polarity are saved alongside the reins; each full press maps to full
+force. The combined tap peaks determine the button thresholds.
 Without saved calibration for a sensor, its first available sample sets zero;
 leave it unloaded at startup and tune `HX711_3_FULL_SCALE_COUNTS` and
 `HX711_3_DIRECTION` for the left, or `HX711_4_FULL_SCALE_COUNTS` and

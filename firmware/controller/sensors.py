@@ -200,11 +200,12 @@ class Sensors:
             return None
         return {"left": left, "right": right}
 
-    def start_stirrup_capture(self):
+    def start_stirrup_capture(self, stream_id=None):
         if self.stirrup_readings() is None:
             raise ValueError("Both stirrup sensors must be connected and ready.")
         self._stirrup_capture = {
             "samples": [], "started_at": time.ticks_ms(), "last_at": None, "error": None,
+            "stream_id": stream_id,
         }
 
     def finish_stirrup_capture(self):
@@ -226,16 +227,23 @@ class Sensors:
             return
         if time.ticks_diff(now, capture["started_at"]) > 30000:
             capture["error"] = "Stirrup recording exceeded 30 seconds; try again."
-            return
-        readings = self.stirrup_readings()
-        if readings is None:
-            capture["error"] = "Both stirrup sensors must remain connected and ready."
-        elif capture["last_at"] is None or time.ticks_diff(now, capture["last_at"]) >= 50:
-            if len(capture["samples"]) >= 600:
-                capture["error"] = "Stirrup recording exceeded 30 seconds; try again."
-            else:
-                capture["samples"].append([readings["left"], readings["right"]])
-                capture["last_at"] = now
+        else:
+            readings = self.stirrup_readings()
+            if readings is None:
+                capture["error"] = "Both stirrup sensors must remain connected and ready."
+            elif capture["last_at"] is None or time.ticks_diff(now, capture["last_at"]) >= 50:
+                if len(capture["samples"]) >= 600:
+                    capture["error"] = "Stirrup recording exceeded 30 seconds; try again."
+                else:
+                    sample = [readings["left"], readings["right"]]
+                    capture["samples"].append(sample)
+                    capture["last_at"] = now
+                    if capture["stream_id"] is not None:
+                        print(json.dumps({"event": "stirrup_sample", "id": capture["stream_id"],
+                                          "sample": sample}))
+        if capture["error"] and capture["stream_id"] is not None:
+            print(json.dumps({"event": "stirrup_sample", "id": capture["stream_id"],
+                              "error": capture["error"]}))
 
     def _stirrup_button(self, force, now, enabled):
         ready = (self._hx711_3.sample is not None, self._hx711_4.sample is not None)

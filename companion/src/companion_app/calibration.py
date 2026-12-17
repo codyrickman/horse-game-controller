@@ -8,63 +8,58 @@ from typing import Callable
 from companion_app.serial_link import SerialLink
 
 
-def calibrate_stirrup_taps(neutral: dict, samples: object) -> dict:
-    sides = ("left", "right")
-    if (not isinstance(neutral, dict) or any(
-        type(neutral.get(side)) is not int or not -8388608 <= neutral[side] <= 8388607
-        for side in sides
-    )):
-        raise ValueError("Invalid neutral stirrup readings.")
-    if not isinstance(samples, list) or not 1 <= len(samples) <= 600 or any(
-        not isinstance(pair, list) or len(pair) != 2 or any(
-            type(value) is not int or not -8388608 <= value <= 8388607 for value in pair
-        ) for pair in samples
-    ):
-        raise ValueError("Controller returned invalid stirrup samples.")
+class StirrupTapCalibration:
+    """Count simultaneous press/release cycles using the captured full presses."""
 
-    deltas = [(pair[0] - neutral["left"], pair[1] - neutral["right"]) for pair in samples]
-    spans = [max(abs(pair[index]) for pair in deltas) for index in range(2)]
-    if not all(spans):
-        raise ValueError("Both stirrups must move during calibration.")
-    magnitudes = [sum(abs(pair[index]) * 32768 // spans[index] for index in range(2))
-                  for pair in deltas]
-    release = max(magnitudes) // 4
-    segments = []
-    current = []
-    for pair, magnitude in zip(deltas, magnitudes):
-        if magnitude > release:
-            current.append(pair)
-        elif current:
-            segments.append(current)
-            current = []
-    if current or len(segments) != 5:
-        raise ValueError("Record exactly five distinct taps, releasing both stirrups between taps.")
+    def __init__(self, neutral: dict, maximum: dict) -> None:
+        self.values = {}
+        self.spans = []
+        for side in ("left", "right"):
+            zero, full = neutral[side], maximum[side]
+            delta = full - zero
+            if abs(delta) < 2:
+                raise ValueError("No change detected on the %s stirrup. Try again." % side)
+            half = (abs(delta) // 2) * (1 if delta > 0 else -1)
+            self.values[side] = {"zero": zero, "medium": zero + half}
+            self.spans.append(half)
+        self.peaks: list[int] = []
+        self.armed = False
+        self.active = False
+        self.peak = 0
 
-    peaks = [[max(segment, key=lambda pair: abs(pair[index]))[index]
-              for index in range(2)] for segment in segments]
-    for index, side in enumerate(sides):
-        values = [peak[index] for peak in peaks]
-        if any(abs(value) * 4 < spans[index] for value in values) or any(
-            value * values[0] <= 0 for value in values
+    def add_sample(self, sample: object) -> int:
+        if not isinstance(sample, list) or len(sample) != 2 or any(
+            type(value) is not int or not -8388608 <= value <= 8388607 for value in sample
         ):
-            raise ValueError("Tap the %s stirrup consistently in all five taps." % side)
-    average = [sum(peak[index] for peak in peaks) // 5 for index in range(2)]
-    if not all(average):
-        raise ValueError("Both stirrups must move during calibration.")
-    peak_forces = [
-        max(sum(max(0, pair[index] * (1 if average[index] > 0 else -1)) * 16384
-                // abs(average[index]) for index in range(2)) for pair in segment)
-        for segment in segments
-    ]
-    mean_peak = sum(peak_forces) // len(peak_forces)
-    thresholds = {"press": mean_peak // 2, "release": mean_peak // 4}
-    if not 0 <= thresholds["release"] < thresholds["press"] <= 65536:
-        raise ValueError("Tap readings produce invalid button thresholds.")
-    return {
-        **{side: {"zero": neutral[side], "medium": neutral[side] + average[index]}
-           for index, side in enumerate(sides)},
-        "thresholds": thresholds,
-    }
+            raise ValueError("Controller returned an invalid stirrup sample.")
+        forces = [
+            max(0, (sample[index] - self.values[side]["zero"])
+                * (1 if self.spans[index] > 0 else -1)) * 16384 // abs(self.spans[index])
+            for index, side in enumerate(("left", "right"))
+        ]
+        released = all(force <= 1638 for force in forces)
+        if self.active:
+            self.peak = max(self.peak, sum(forces))
+            if released:
+                self.peaks.append(self.peak)
+                self.active = False
+                self.armed = True
+        elif released:
+            self.armed = True
+        elif self.armed and all(force >= 3277 for force in forces):
+            self.active = True
+            self.armed = False
+            self.peak = sum(forces)
+        return len(self.peaks)
+
+    def result(self) -> dict:
+        if len(self.peaks) != 5:
+            raise ValueError("Record five distinct taps, releasing both stirrups between taps.")
+        mean_peak = sum(self.peaks) // 5
+        thresholds = {"press": mean_peak // 2, "release": mean_peak // 4}
+        if not 0 <= thresholds["release"] < thresholds["press"] <= 65536:
+            raise ValueError("Tap readings produce invalid button thresholds.")
+        return {**self.values, "thresholds": thresholds}
 
 
 class CalibrationPanel(ttk.Frame):
@@ -85,6 +80,9 @@ class CalibrationPanel(ttk.Frame):
         self._rein_values: dict = {}
         self._stirrup_stage = 0
         self._stirrup_values: dict = {}
+        self._stirrup_taps: StirrupTapCalibration | None = None
+        self._stirrup_stream_id: int | None = None
+        self._stirrup_timeout: str | None = None
         self._restart_kind = "rein"
 
         wizard = ttk.LabelFrame(self, text="Rein calibration")
@@ -144,6 +142,9 @@ class CalibrationPanel(ttk.Frame):
             self._read_timeout = self.after(2000, self._read_failed)
 
     def handle_message(self, msg: dict) -> None:
+        if msg.get("event") == "stirrup_sample":
+            self._handle_stirrup_sample(msg)
+            return
         if msg.get("cmd") in ("get_deadzones", "save_deadzones"):
             return
         if msg.get("cmd") in (
@@ -205,9 +206,11 @@ class CalibrationPanel(ttk.Frame):
         prompt, button = prompts[self._rein_stage]
         self.rein_prompt.configure(text=prompt)
         self.rein_button.configure(
-            text=button, state=tk.DISABLED if self._rein_pending else tk.NORMAL
+            text=button, state=tk.DISABLED if self._rein_pending or self._stirrup_stage == 4 else tk.NORMAL
         )
-        self.rein_restart.configure(state=tk.DISABLED if self._rein_pending else tk.NORMAL)
+        self.rein_restart.configure(
+            state=tk.DISABLED if self._rein_pending or self._stirrup_stage == 4 else tk.NORMAL
+        )
 
     def _rein_action(self) -> None:
         if self._rein_pending is not None:
@@ -218,40 +221,61 @@ class CalibrationPanel(ttk.Frame):
             self._send_rein_command("save_reins", self._rein_values)
 
     def _reset_stirrup(self) -> None:
+        if self._stirrup_timeout is not None:
+            self.after_cancel(self._stirrup_timeout)
+            self._stirrup_timeout = None
+        self._stop_stirrup_stream()
+        self._stirrup_taps = None
         self._stirrup_stage = 0
         self._stirrup_values = {}
         self.status.configure(text="")
         self._update_stirrup_prompt()
+        self._update_rein_prompt()
+
+    def _stop_stirrup_stream(self) -> None:
+        if self._stirrup_stream_id is not None and self.link.connected:
+            self._request_id += 1
+            self._send({"cmd": "finish_stirrup_capture", "id": self._request_id})
+        self._stirrup_stream_id = None
 
     def _update_stirrup_prompt(self) -> None:
         prompts = (
             ("1. Release both stirrups, hold steady for one second, then capture.",
              "Capture Neutral"),
-            ("2. Start recording, then tap both stirrups together five times.",
+            ("2. Press the LEFT stirrup all the way, hold steady, then capture.",
+             "Capture Left Full"),
+            ("3. Release the left stirrup, press the RIGHT stirrup all the way, hold steady, then capture.",
+             "Capture Right Full"),
+            ("4. Release both stirrups, then start recording.",
              "Start Recording"),
-            ("3. Tap both stirrups together five times, releasing between taps, then finish within 30 seconds.",
-             "Finish Recording"),
-            ("4. Save the readings and restart the controller. Reconnect after it restarts.",
+            ("5. Tap both stirrups together five times, releasing both between taps. "
+             "Taps: %d/5." % (len(self._stirrup_taps.peaks) if self._stirrup_taps else 0),
+             "Recording..."),
+            ("Calibration is ready to save and restart the controller.",
              "Save and Restart"),
         )
         prompt, button = prompts[self._stirrup_stage]
         self.stirrup_prompt.configure(text=prompt)
         self.stirrup_button.configure(
-            text=button, state=tk.DISABLED if self._rein_pending else tk.NORMAL
+            text=button, state=tk.DISABLED if self._rein_pending or self._stirrup_stage == 4 else tk.NORMAL
         )
         self.stirrup_restart.configure(state=tk.DISABLED if self._rein_pending else tk.NORMAL)
 
     def _stirrup_action(self) -> None:
         if self._rein_pending is not None:
             return
-        commands = ("capture_stirrups", "start_stirrup_capture",
-                    "finish_stirrup_capture", "save_stirrups")
+        if self._stirrup_stage == 4:
+            return
+        commands = ("capture_stirrups", "capture_stirrups", "capture_stirrups",
+                    "start_stirrup_capture", "", "save_stirrups")
         self._send_rein_command(commands[self._stirrup_stage],
-                                self._stirrup_values if self._stirrup_stage == 3 else None)
+                                self._stirrup_values if self._stirrup_stage == 5 else None)
 
     def _send_rein_command(self, command: str, data: dict | None = None) -> bool:
         self._request_id += 1
         message: dict = {"cmd": command, "id": self._request_id}
+        if command == "start_stirrup_capture":
+            message["live"] = True
         if data is not None:
             message["data"] = data
         if not self._send(message):
@@ -264,8 +288,12 @@ class CalibrationPanel(ttk.Frame):
 
     def _rein_failed(self, error: str | None = None, command: str | None = None) -> None:
         command = command or (self._rein_pending[0] if self._rein_pending else "")
-        if command == "finish_stirrup_capture":
-            self._stirrup_stage = 1
+        if command in ("start_stirrup_capture", "finish_stirrup_capture"):
+            if self._stirrup_timeout is not None:
+                self.after_cancel(self._stirrup_timeout)
+                self._stirrup_timeout = None
+            self._stop_stirrup_stream()
+            self._stirrup_stage = 3
         if self._rein_timeout is not None:
             self.after_cancel(self._rein_timeout)
         self._rein_timeout = None
@@ -341,29 +369,48 @@ class CalibrationPanel(ttk.Frame):
             ):
                 self._rein_failed("Controller returned invalid stirrup readings.", command)
                 return
-            self._stirrup_values = {"neutral": readings}
-            self._stirrup_stage = 1
-            self.status.configure(text="Both stirrup neutral readings captured.")
+            if self._stirrup_stage == 0:
+                self._stirrup_values = {"neutral": readings, "maximum": {}}
+                captured = "Both stirrup neutral readings captured."
+            else:
+                side = "left" if self._stirrup_stage == 1 else "right"
+                if abs(readings[side] - self._stirrup_values["neutral"][side]) < 2:
+                    self._rein_failed("No change detected on the %s stirrup. Try again." % side,
+                                      command)
+                    return
+                self._stirrup_values["maximum"][side] = readings[side]
+                captured = "%s stirrup full press captured." % side.capitalize()
+            self._stirrup_stage += 1
+            self.status.configure(text=captured)
             self._update_rein_prompt()
             self._update_stirrup_prompt()
         elif command == "start_stirrup_capture":
-            self._stirrup_stage = 2
+            self._stirrup_taps = StirrupTapCalibration(
+                self._stirrup_values["neutral"], self._stirrup_values["maximum"]
+            )
+            self._stirrup_stream_id = msg["id"]
+            self._stirrup_stage = 4
+            self._stirrup_timeout = self.after(
+                32000, lambda: self._rein_failed(
+                    "Stirrup recording timed out. Try again.", "start_stirrup_capture"
+                )
+            )
             self.status.configure(text="Recording stirrup taps...")
             self._update_rein_prompt()
             self._update_stirrup_prompt()
         elif command == "finish_stirrup_capture":
             try:
-                self._stirrup_values = calibrate_stirrup_taps(
-                    self._stirrup_values["neutral"], msg.get("samples")
-                )
+                if self._stirrup_taps is None:
+                    raise ValueError("Stirrup recording has not started.")
+                self._stirrup_values = self._stirrup_taps.result()
             except ValueError as error:
-                self._stirrup_stage = 1
                 self._rein_failed(str(error), command)
                 return
-            self._stirrup_stage = 3
-            self.status.configure(text="Five taps captured.")
+            self._stirrup_stage = 5
+            self.status.configure(text="Five taps captured; saving calibration...")
             self._update_rein_prompt()
             self._update_stirrup_prompt()
+            self._stirrup_action()
         elif command in ("save_reins", "save_stirrups"):
             self._restart_kind = "stirrup" if command == "save_stirrups" else "rein"
             self.status.configure(text="Calibration saved; restarting controller...")
@@ -377,6 +424,28 @@ class CalibrationPanel(ttk.Frame):
             self.status.configure(text="Calibration saved. Reconnect after the controller restarts.")
             if self._on_restart is not None:
                 self._on_restart()
+
+    def _handle_stirrup_sample(self, msg: dict) -> None:
+        if (self._stirrup_stage != 4 or self._stirrup_stream_id != msg.get("id")
+                or self._stirrup_taps is None):
+            return
+        try:
+            if "error" in msg:
+                raise ValueError(str(msg["error"]))
+            count = self._stirrup_taps.add_sample(msg.get("sample"))
+        except ValueError as error:
+            self._rein_failed(str(error), "start_stirrup_capture")
+            return
+        self._update_stirrup_prompt()
+        if count == 5:
+            if self._stirrup_timeout is not None:
+                self.after_cancel(self._stirrup_timeout)
+                self._stirrup_timeout = None
+            self._stirrup_stream_id = None
+            if not self._send_rein_command("finish_stirrup_capture"):
+                self._stirrup_stage = 3
+                self._update_rein_prompt()
+                self._update_stirrup_prompt()
 
     def _write(self) -> None:
         if not self.link.connected:

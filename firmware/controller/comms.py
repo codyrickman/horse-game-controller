@@ -14,7 +14,7 @@ Protocol (newline-delimited JSON):
   {"cmd": "capture_stirrup"}              -> signed left stirrup HX711 reading
   {"cmd": "save_stirrup", "data": {...}}  -> persist left stirrup calibration
   {"cmd": "capture_stirrups"}             -> signed readings from both stirrups
-  {"cmd": "start_stirrup_capture"}        -> begin recording raw stirrup samples
+  {"cmd": "start_stirrup_capture", "live": true} -> record and stream raw samples
   {"cmd": "finish_stirrup_capture"}       -> return recorded samples
   {"cmd": "save_stirrups", "data": {...}} -> persist both calibrations and thresholds
   {"cmd": "get_deadzones"}                -> read deadzones and control settings
@@ -143,7 +143,10 @@ class CompanionLink:
         elif cmd in ("start_stirrup_capture", "finish_stirrup_capture"):
             try:
                 if cmd == "start_stirrup_capture":
-                    sensors.start_stirrup_capture()
+                    if msg.get("live") is True:
+                        sensors.start_stirrup_capture(msg.get("id"))
+                    else:
+                        sensors.start_stirrup_capture()
                     result = {"cmd": cmd, "id": msg.get("id"), "ok": True}
                 else:
                     result = {"cmd": cmd, "id": msg.get("id"), "ok": True,

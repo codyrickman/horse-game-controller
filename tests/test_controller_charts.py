@@ -12,41 +12,150 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "companion/src"))
 
 from companion_app.charts import ControllerChartsPanel, ControllerState, HISTORY_LENGTH
 from companion_app.app import App
-from companion_app.calibration import CalibrationPanel, calibrate_stirrup_taps
+from companion_app.calibration import CalibrationPanel, StirrupTapCalibration
 from companion_app.deadzone import DeadzonePanel
 from companion_app.live_view import LiveViewPanel
 
 
 class StirrupTapCalibrationTests(unittest.TestCase):
     def test_five_taps_calibrate_both_polarities_and_thresholds(self):
-        samples = [[1000, -1000]]
+        taps = StirrupTapCalibration(
+            {"left": 1000, "right": -1000}, {"left": 1400, "right": -1800}
+        )
+        self.assertEqual(taps.add_sample([1000, -1000]), 0)
         for _ in range(5):
-            samples.extend([[1100, -1200], [1000, -1000]])
-        self.assertEqual(calibrate_stirrup_taps({"left": 1000, "right": -1000}, samples), {
-            "left": {"zero": 1000, "medium": 1100},
-            "right": {"zero": -1000, "medium": -1200},
-            "thresholds": {"press": 16384, "release": 8192},
+            taps.add_sample([1100, -1200])
+            count = taps.add_sample([1000, -1000])
+        self.assertEqual(count, 5)
+        self.assertEqual(taps.result(), {
+            "left": {"zero": 1000, "medium": 1200},
+            "right": {"zero": -1000, "medium": -1400},
+            "thresholds": {"press": 8192, "release": 4096},
         })
 
-    def test_threshold_uses_combined_peak_not_sum_of_separate_peaks(self):
-        samples = [[0, 0]]
-        for _ in range(5):
-            samples.extend([[100, 0], [0, -100], [0, 0]])
-        result = calibrate_stirrup_taps({"left": 0, "right": 0}, samples)
-        self.assertEqual(result["thresholds"], {"press": 8192, "release": 4096})
+    def test_requires_both_pressed_together_and_both_released(self):
+        taps = StirrupTapCalibration({"left": 0, "right": 0}, {"left": 1000, "right": 1000})
+        for sample in ([500, 500], [0, 0], [500, 0], [0, 500], [0, 0]):
+            self.assertEqual(taps.add_sample(sample), 0)
+        self.assertEqual(taps.add_sample([500, 500]), 0)
+        self.assertEqual(taps.add_sample([0, 500]), 0)
+        self.assertEqual(taps.add_sample([0, 0]), 1)
+        with self.assertRaises(ValueError):
+            taps.result()
+        with self.assertRaises(ValueError):
+            taps.add_sample([0, True])
+        with self.assertRaises(ValueError):
+            StirrupTapCalibration({"left": 0, "right": 0}, {"left": 1, "right": 100})
 
-    def test_rejects_bad_recordings(self):
-        neutral = {"left": 0, "right": 0}
-        cases = (
-            [[0, 0], [100, 100], [0, 0]] * 4,
-            [[0, 0], [100, 0], [0, 0]] * 5,
-            [[0, 0], [100, 100], [0, 0]] * 4 + [[-100, 100], [0, 0]],
-            [[0, 0], [100, True], [0, 0]],
-            [[0, 0], [100, 100]],
-        )
-        for samples in cases:
-            with self.subTest(samples=samples), self.assertRaises(ValueError):
-                calibrate_stirrup_taps(neutral, samples)
+
+class StirrupWizardTests(unittest.TestCase):
+    def setUp(self):
+        panel = object.__new__(CalibrationPanel)
+        panel.link = Mock(connected=True)
+        panel.link.send.return_value = True
+        panel._on_restart = Mock()
+        panel._read_timeout = panel._rein_timeout = panel._rein_pending = None
+        panel._stirrup_timeout = panel._stirrup_stream_id = panel._stirrup_taps = None
+        panel._request_id = panel._rein_stage = panel._stirrup_stage = 0
+        panel._rein_values = {}
+        panel._stirrup_values = {}
+        panel._restart_kind = "rein"
+        panel.after = Mock(return_value="timer")
+        panel.after_cancel = Mock()
+        panel.rein_prompt = Mock()
+        panel.rein_button = Mock()
+        panel.rein_restart = Mock()
+        panel.stirrup_prompt = Mock()
+        panel.stirrup_button = Mock()
+        panel.stirrup_restart = Mock()
+        panel.status = Mock()
+        self.panel = panel
+
+    def capture(self, left, right):
+        panel = self.panel
+        panel._stirrup_action()
+        message = panel.link.send.call_args.args[0]
+        self.assertEqual(message["cmd"], "capture_stirrups")
+        panel.handle_message({"cmd": message["cmd"], "id": message["id"], "ok": True,
+                              "readings": {"left": left, "right": right}})
+
+    def start(self):
+        self.capture(500, 100)
+        self.capture(-1500, 100)
+        self.capture(500, 2100)
+        self.panel._stirrup_action()
+        message = self.panel.link.send.call_args.args[0]
+        self.assertEqual(message["cmd"], "start_stirrup_capture")
+        self.assertTrue(message["live"])
+        self.panel.handle_message({"cmd": message["cmd"], "id": message["id"], "ok": True})
+        return message["id"]
+
+    def test_counts_samples_and_automatically_saves_and_restarts(self):
+        panel = self.panel
+        stream_id = self.start()
+        panel.handle_message({"event": "stirrup_sample", "id": stream_id, "sample": [500, 100]})
+        for count in range(1, 6):
+            for sample in ([-500, 1100], [500, 100]):
+                panel.handle_message({"event": "stirrup_sample", "id": stream_id, "sample": sample})
+            self.assertIn("%d/5" % count, panel.stirrup_prompt.configure.call_args.kwargs["text"])
+        finish = panel.link.send.call_args.args[0]
+        self.assertEqual(finish["cmd"], "finish_stirrup_capture")
+        panel.handle_message({"cmd": finish["cmd"], "id": finish["id"], "ok": True})
+        save = panel.link.send.call_args.args[0]
+        self.assertEqual(save["cmd"], "save_stirrups")
+        self.assertEqual(save["data"], {
+            "left": {"zero": 500, "medium": -500},
+            "right": {"zero": 100, "medium": 1100},
+            "thresholds": {"press": 16384, "release": 8192},
+        })
+        panel.handle_message({"cmd": save["cmd"], "id": save["id"], "ok": True})
+        restart = panel.link.send.call_args.args[0]
+        self.assertEqual(restart["cmd"], "reset_controller")
+        panel.handle_message({"cmd": restart["cmd"], "id": restart["id"], "ok": True})
+        panel._on_restart.assert_called_once()
+        self.assertEqual(panel._stirrup_stage, 0)
+
+    def test_stale_samples_are_ignored_and_sensor_errors_allow_retry(self):
+        panel = self.panel
+        stream_id = self.start()
+        panel.handle_message({"event": "stirrup_sample", "id": stream_id + 1,
+                              "error": "old capture"})
+        self.assertEqual(panel._stirrup_stage, 4)
+        with patch("companion_app.calibration.messagebox.showerror") as error:
+            panel.handle_message({"event": "stirrup_sample", "id": stream_id,
+                                  "error": "Sensor disconnected"})
+        self.assertIn("Sensor disconnected", error.call_args.args[1])
+        self.assertEqual(panel._stirrup_stage, 3)
+        self.assertEqual(panel.link.send.call_args.args[0]["cmd"], "finish_stirrup_capture")
+        panel._stirrup_action()
+        self.assertEqual(panel.link.send.call_args.args[0]["cmd"], "start_stirrup_capture")
+
+    def test_recording_timeout_and_save_failure_allow_retry(self):
+        panel = self.panel
+        self.start()
+        timeout = panel.after.call_args.args[1]
+        with patch("companion_app.calibration.messagebox.showerror") as error:
+            timeout()
+        self.assertIn("timed out", error.call_args.args[1])
+        self.assertEqual(panel._stirrup_stage, 3)
+        panel._stirrup_action()
+        start = panel.link.send.call_args.args[0]
+        panel.handle_message({"cmd": start["cmd"], "id": start["id"], "ok": True})
+        stream_id = start["id"]
+        panel.handle_message({"event": "stirrup_sample", "id": stream_id, "sample": [500, 100]})
+        for _ in range(5):
+            for sample in ([-500, 1100], [500, 100]):
+                panel.handle_message({"event": "stirrup_sample", "id": stream_id, "sample": sample})
+        finish = panel.link.send.call_args.args[0]
+        panel.handle_message({"cmd": finish["cmd"], "id": finish["id"], "ok": True})
+        save = panel.link.send.call_args.args[0]
+        with patch("companion_app.calibration.messagebox.showerror") as error:
+            panel.handle_message({"cmd": save["cmd"], "id": save["id"],
+                                  "ok": False, "error": "disk full"})
+        self.assertIn("disk full", error.call_args.args[1])
+        self.assertEqual(panel._stirrup_stage, 5)
+        panel._stirrup_action()
+        self.assertEqual(panel.link.send.call_args.args[0]["cmd"], "save_stirrups")
 
 
 class ControllerStateTests(unittest.TestCase):
@@ -330,22 +439,33 @@ class ControllerChartWidgetTests(unittest.TestCase):
             panel.handle_message({"cmd": "capture_stirrups", "id": 1,
                                   "ok": True, "readings": {"left": 500, "right": 100}})
             panel._stirrup_action()
-            panel.handle_message({"cmd": "start_stirrup_capture", "id": 2, "ok": True})
+            panel.handle_message({"cmd": "capture_stirrups", "id": 2,
+                                  "ok": True, "readings": {"left": -1500, "right": 100}})
             panel._stirrup_action()
-            panel.handle_message({"cmd": "finish_stirrup_capture", "id": 3, "ok": True,
-                                  "samples": [[500, 100], [-500, 1100]] * 5 + [[500, 100]]})
+            panel.handle_message({"cmd": "capture_stirrups", "id": 3,
+                                  "ok": True, "readings": {"left": 500, "right": 2100}})
             panel._stirrup_action()
+            self.assertEqual(link.send.call_args.args[0],
+                             {"cmd": "start_stirrup_capture", "id": 4, "live": True})
+            panel.handle_message({"cmd": "start_stirrup_capture", "id": 4, "ok": True})
+            panel.handle_message({"event": "stirrup_sample", "id": 4, "sample": [500, 100]})
+            for count in range(1, 6):
+                panel.handle_message({"event": "stirrup_sample", "id": 4, "sample": [-500, 1100]})
+                panel.handle_message({"event": "stirrup_sample", "id": 4, "sample": [500, 100]})
+                self.assertIn("%d/5" % count, panel.stirrup_prompt.cget("text"))
+            self.assertEqual(link.send.call_args.args[0], {"cmd": "finish_stirrup_capture", "id": 5})
+            panel.handle_message({"cmd": "finish_stirrup_capture", "id": 5, "ok": True})
             self.assertEqual(link.send.call_args.args[0], {
-                "cmd": "save_stirrups", "id": 4,
+                "cmd": "save_stirrups", "id": 6,
                 "data": {
                     "left": {"zero": 500, "medium": -500},
                     "right": {"zero": 100, "medium": 1100},
                     "thresholds": {"press": 16384, "release": 8192},
                 },
             })
-            panel.handle_message({"cmd": "save_stirrups", "id": 4, "ok": True})
-            self.assertEqual(link.send.call_args.args[0], {"cmd": "reset_controller", "id": 5})
-            panel.handle_message({"cmd": "reset_controller", "id": 5, "ok": True})
+            panel.handle_message({"cmd": "save_stirrups", "id": 6, "ok": True})
+            self.assertEqual(link.send.call_args.args[0], {"cmd": "reset_controller", "id": 7})
+            panel.handle_message({"cmd": "reset_controller", "id": 7, "ok": True})
             on_restart.assert_called_once_with()
             self.assertEqual(panel._stirrup_stage, 0)
         finally:
@@ -368,21 +488,32 @@ class ControllerChartWidgetTests(unittest.TestCase):
                 panel.handle_message({"cmd": "capture_stirrups", "id": 2,
                                       "ok": True, "readings": {"left": 100, "right": 100}})
                 panel._stirrup_action()
-                panel.handle_message({"cmd": "start_stirrup_capture", "id": 3, "ok": True})
-                panel._stirrup_action()
-                panel.handle_message({"cmd": "finish_stirrup_capture", "id": 4,
-                                      "ok": True, "samples": [[100, 100]]})
+                panel.handle_message({"cmd": "capture_stirrups", "id": 3,
+                                      "ok": True, "readings": {"left": 100, "right": 100}})
                 self.assertEqual(panel._stirrup_stage, 1)
-                self.assertIn("Both stirrups", error.call_args.args[1])
+                self.assertIn("No change", error.call_args.args[1])
                 panel._stirrup_action()
-                panel.handle_message({"cmd": "start_stirrup_capture", "id": 5, "ok": True})
+                panel.handle_message({"cmd": "capture_stirrups", "id": 4,
+                                      "ok": True, "readings": {"left": 500, "right": 100}})
                 panel._stirrup_action()
-                panel.handle_message({"cmd": "finish_stirrup_capture", "id": 6, "ok": True,
-                                      "samples": [[100, 100], [300, 300]] * 5 + [[100, 100]]})
+                panel.handle_message({"cmd": "capture_stirrups", "id": 5,
+                                      "ok": True, "readings": {"left": 100, "right": 500}})
                 panel._stirrup_action()
-                panel.handle_message({"cmd": "save_stirrups", "id": 7,
-                                      "ok": False, "error": "disk full"})
+                panel.handle_message({"cmd": "start_stirrup_capture", "id": 6, "ok": True})
+                panel.handle_message({"event": "stirrup_sample", "id": 6,
+                                      "error": "Sensor disconnected"})
                 self.assertEqual(panel._stirrup_stage, 3)
+                self.assertIn("disconnected", error.call_args.args[1])
+                panel._stirrup_action()
+                panel.handle_message({"cmd": "start_stirrup_capture", "id": 8, "ok": True})
+                panel.handle_message({"event": "stirrup_sample", "id": 8, "sample": [100, 100]})
+                for _ in range(5):
+                    panel.handle_message({"event": "stirrup_sample", "id": 8, "sample": [300, 300]})
+                    panel.handle_message({"event": "stirrup_sample", "id": 8, "sample": [100, 100]})
+                panel.handle_message({"cmd": "finish_stirrup_capture", "id": 9, "ok": True})
+                panel.handle_message({"cmd": "save_stirrups", "id": 10,
+                                      "ok": False, "error": "disk full"})
+                self.assertEqual(panel._stirrup_stage, 5)
                 self.assertEqual(error.call_args.args[0], "Stirrup calibration")
                 self.assertEqual(link.send.call_args.args[0]["cmd"], "save_stirrups")
         finally:

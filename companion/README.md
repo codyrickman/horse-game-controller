@@ -127,18 +127,22 @@ Connect the controller and use **Stirrup calibration** in the
 
 1. Release both stirrups, hold them steady for one second, and select
    **Capture Neutral**.
-2. Select **Start Recording**, then tap both stirrups together five times,
-   releasing both between taps.
-3. Select **Finish Recording** within 30 seconds. If the recording is rejected,
-   retry with five consistent, distinct taps.
-4. Select **Save and Restart**, then reconnect after the controller restarts.
+2. Press the left stirrup all the way, hold it steady, and select **Capture Left Full**.
+3. Release the left stirrup, press the right stirrup all the way, hold it steady,
+   and select **Capture Right Full**.
+4. Release both, select **Start Recording**, and tap both stirrups together five
+   times, releasing both between taps. The displayed count advances on each release.
+   Complete the taps within 30 seconds.
+5. After the fifth tap the app automatically saves and restarts the controller.
+   Reconnect after it restarts. If recording or saving fails, follow the error and retry.
 
-Calibration determines each sensor's polarity and force scale and persists
+Calibration uses each full press to determine the sensor's polarity and force scale and persists
 across resets and firmware flashes. The scaled forces of both stirrups are
 summed. Holding either decreases Y over time; pulling both
 reins increases it only as far as neutral (32768). Releasing the controls holds Y at its last value, and
 the first 5% of calibrated stirrup force is ignored to limit noise drift.
-The button press threshold is 50% of the average recorded combined tap peak,
+For counting, both stirrups must reach 10% of their full-press force together,
+then both return to 5% or less. The button press threshold is 50% of the average recorded combined tap peak,
 and release is 25%. Release within 500 ms to generate a button tap. Longer
 holds do not generate taps;
 all stirrup pressure continues to affect Y. Choose A, B, X, or Y in the
