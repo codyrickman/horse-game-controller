@@ -102,36 +102,45 @@ Flash the current firmware, connect the controller, and open **Calibration**:
 1. Release both reins, hold them still for at least one second, and select
    **Capture Neutral**.
 2. Apply medium force to the left rein (HX711 on GP4/GP5) only, hold it steady
-   for at least one second, and select **Capture Left**.
-3. Apply medium force to the right rein (HX711 on GP2/GP3) only, hold it
-   steady for at least one second, and select **Capture Right**.
-4. Select **Save and Restart**. The app saves the readings on the controller
+   for at least one second, and select **Capture Left Medium**.
+3. Apply maximum force to the left rein only, hold it steady, and select
+   **Capture Left Maximum**.
+4. Repeat for the right rein (HX711 on GP2/GP3) with **Capture Right Medium**
+   and **Capture Right Maximum**.
+5. Select **Save and Restart**. The app saves the readings on the controller
    and reboots it; reconnect after the controller reappears.
 
-The captured medium force maps to half of the available X-axis deflection in
-each direction. Equal opposing forces cancel. Calibration determines each
-sensor's polarity and persists across controller resets and firmware flashes.
+An exponential response maps neutral, medium and maximum to 0%, 50% and 100%
+of each rein's contribution; readings beyond maximum are capped. The curve
+is linear if medium is halfway between neutral and maximum. Equal opposing
+contributions cancel. Calibration determines each sensor's polarity and
+persists across controller resets and firmware flashes. Existing two-point
+calibrations remain linear until recalibrated.
 Both sensors must be ready for every capture. If a capture or save fails, the
 app reports the error and allows a retry; **Start Over** discards the current
 unsaved captures.
 
-## Calibrate the left stirrup
+## Calibrate the stirrups
 
-Connect the controller and use **Left stirrup calibration** in the
+Connect the controller and use **Stirrup calibration** in the
 **Calibration** tab:
 
-1. Release the stirrup, hold it steady for one second, and select
+1. Release both stirrups, hold them steady for one second, and select
    **Capture Neutral**.
-2. Apply medium force, hold it steady for one second, and select
-   **Capture Medium**.
-3. Select **Save and Restart**, then reconnect after the controller restarts.
+2. Select **Start Recording**, then tap both stirrups together five times,
+   releasing both between taps.
+3. Select **Finish Recording** within 30 seconds. If the recording is rejected,
+   retry with five consistent, distinct taps.
+4. Select **Save and Restart**, then reconnect after the controller restarts.
 
-Calibration determines the sensor's polarity and persists across resets and
-firmware flashes. Holding the stirrup decreases Y over time; pulling both
-reins increases it. Releasing the controls holds Y at its last value, and
+Calibration determines each sensor's polarity and force scale and persists
+across resets and firmware flashes. The scaled forces of both stirrups are
+summed. Holding either decreases Y over time; pulling both
+reins increases it only as far as neutral (32768). Releasing the controls holds Y at its last value, and
 the first 5% of calibrated stirrup force is ignored to limit noise drift.
-For a button tap, press the stirrup above 10% of full-scale force and
-release it to 5% or less within 500 ms. Longer holds do not generate taps;
+The button press threshold is 50% of the average recorded combined tap peak,
+and release is 25%. Release within 500 ms to generate a button tap. Longer
+holds do not generate taps;
 all stirrup pressure continues to affect Y. Choose A, B, X, or Y in the
 **Controls** tab and select **Save Settings**. The labels correspond to HID
 buttons 1, 2, 3, and 4 respectively; actual game mappings depend on the host
@@ -152,6 +161,17 @@ connection errors. Release the stirrup after re-enabling it before making a
 new tap; held pressure can affect Y immediately. Live Values and Charts show
 the resulting controller inputs, not the disabled sensors' individual forces.
 Both inputs are enabled by default.
+
+The **Rumble limit (%)** defaults to 0 and caps motor output; **Gain (%)**
+defaults to 100 and amplifies game feedback from 0 to 500%. For example,
+200% gain doubles a 20% request to 40%, subject to the limit. Existing settings
+without gain use 100%; the limit now caps rather than scales each effect, so
+weaker effects may become stronger. Save settings to apply them.
+**Test motor** runs GP10 at the displayed limit for 500 ms, including unsaved
+changes, without applying gain. Continuous
+rumble stops after 10 seconds until the game requests zero intensity. Steam
+Input, RDR Online, and Windows forwarding have not been verified. See the
+[firmware wiring instructions](../firmware/README.md#rumble-motor) before testing.
 
 Choose **X** or **Yaw (Rz)** for rein steering. The selected axis follows the
 rein difference and returns to center on release; the other stays centered.

@@ -11,6 +11,8 @@ Raspberry Pi Pico 2 (RP2350).
 - `config.py` – USB identity, pin assignments and tuning constants.
 - `controller/` – firmware modules:
   - `sensors.py` – HX711 load-cell acquisition.
+  - `rumble.py` – GP10 PWM motor and safety timeout.
+  - `force_feedback.py` – HID PID effect reports and playback.
   - `calibration.py` – calibration persistence and application.
   - `hid_report.py` – composite USB descriptors, HID requests, and gamepad reports.
   - `comms.py` – newline-delimited JSON protocol for the companion app.
@@ -74,17 +76,52 @@ MicroPython build with `machine.USBDevice` support.
 
 Connect the first HX711's DT/DOUT to GP2 and SCK/PD_SCK to GP3; connect the
 second HX711's DT/DOUT to GP4 and SCK/PD_SCK to GP5. Connect the left
-stirrup HX711's DT/DOUT to GP6 and SCK/PD_SCK to GP7. Power all three boards
+stirrup HX711's DT/DOUT to GP6 and SCK/PD_SCK to GP7, and the right
+stirrup HX711's DT/DOUT to GP8 and SCK/PD_SCK to GP9. Power all four boards
 from the Pico's 3.3 V supply and connect their grounds to the Pico's ground;
 connect each load cell to its HX711 according to the board and load-cell
 documentation. Do not feed 5 V logic into the Pico GPIO pins.
 
-Use the companion app's **Calibration** tab to capture neutral, medium left
-rein, and medium right rein readings, then save and restart the controller.
-Each captured medium force maps to half of the selected steering-axis travel.
-The neutral and medium readings are stored in `calibration.json`, preserved
-across resets and firmware flashes, and used even if a rein is loaded at
-startup. The captured readings also determine each sensor's polarity.
+### Rumble motor
+
+GP10 outputs an active-high 1 kHz PWM signal for the KS0448 motor driver's
+speed input; the direction input must be fixed separately. Connect the driver
+and Pico grounds, and verify the driver's input accepts 3.3 V logic. Never
+connect the motor directly to GP10 or feed the driver's 5 V logic into the Pico.
+The motor supply must meet both the driver's and motor's ratings. The KS0448
+specifies 7–12 V; for a 3–9 V motor, do not exceed the motor's rating. PWM duty
+cycle does not reduce the peak supply voltage. Confirm the power supply and
+driver are rated for the motor's current, including startup/stall current.
+
+The companion's **Controls** tab saves a 0–100% maximum rumble limit and a
+0–500% game rumble gain. Game feedback is multiplied by gain, then capped at
+the limit: for example, 200% gain converts a 20% request to 40%, subject to the
+cap. The limit defaults to 0% and gain to 100%. Existing settings without a
+gain use 100%; limits now cap output rather than scaling every effect, so
+weaker effects may become stronger. The 500 ms **Test motor** uses the displayed
+limit directly, even before saving it, and does not apply gain. The firmware maps HID PID
+sine-effect magnitude to motor intensity; it does not reproduce the waveform
+or provide Xbox/XInput emulation. Linux force-feedback playback has been tested;
+Steam Input, RDR Online, and Windows forwarding remain unverified.
+
+Continuous game rumble stops after 10 seconds and stays off until the requested
+intensity returns to zero. The test and timeout require the firmware loop to
+run; they are not hardware protection against a firmware stall. Use a hardware
+pull-down on the driver input to keep the motor off during reset or loss of
+Pico power.
+
+Use the companion app's **Calibration** tab to capture neutral, then medium and
+maximum force for each rein separately. Save and restart the controller.
+Each rein's exponential response maps neutral to zero contribution, medium
+force to half travel, and maximum force to full travel. Force beyond the
+captured maximum is capped. The medium point determines the curve: if it lies
+halfway between neutral and maximum, the response is linear. The curved forces
+also affect both-rein Y braking.
+
+The readings are stored in `calibration.json`, preserved across resets and
+firmware flashes, and used even if a rein is loaded at startup. They also
+determine each sensor's polarity. Older two-point calibrations remain linear
+until recalibrated with a maximum reading.
 
 Without saved rein calibration, each HX711's first available channel A,
 gain 128 sample after startup establishes its own zero, so leave both load
@@ -106,14 +143,20 @@ polarity. Reflash after changing these settings. Saved rein calibration
 overrides these span and direction settings. This is a steering input, not a
 weight measurement.
 
-Calibrate the stirrup separately in the companion's **Calibration** tab by
-capturing released and medium-force readings, then saving and restarting.
-Its zero and polarity are saved alongside the reins. Without saved stirrup
-calibration, the first available sample sets zero; leave it unloaded at
-startup and tune `HX711_3_FULL_SCALE_COUNTS` and `HX711_3_DIRECTION` as needed.
+Calibrate both stirrups in the companion's **Calibration** tab. Capture neutral
+with both released, then record five simultaneous taps, releasing between taps.
+Save and restart. Each sensor's zero, polarity, and average tap peak are saved
+alongside the reins. Each average peak maps to half of its full-scale force.
+Without saved calibration for a sensor, its first available sample sets zero;
+leave it unloaded at startup and tune `HX711_3_FULL_SCALE_COUNTS` and
+`HX711_3_DIRECTION` for the left, or `HX711_4_FULL_SCALE_COUNTS` and
+`HX711_4_DIRECTION` for the right, as needed. Existing left-only calibration
+remains usable; the right sensor uses the fallback until calibrated.
 
-Y starts at 32768 on boot. Holding the stirrup decreases Y over time;
-pulling both reins increases it, using the weaker rein's force.
+Y starts at 32768 on boot. The scaled stirrup forces are summed, and holding
+either stirrup decreases Y over time;
+pulling both reins increases it toward neutral (32768), using the weaker rein's
+force. Holding both reins cannot move Y past neutral.
 Releasing all controls holds the last value. The opposing forces combine and
 Y is limited to 0..65535. The first 5% of calibrated stirrup force is ignored
 to suppress drift; both-rein braking uses the same threshold. At full stirrup
@@ -121,19 +164,24 @@ force, Y changes at `Y_AXIS_RATE_PER_SECOND` axis units per second (32768 by
 default). Rein force and stirrup force vary the rate, not the absolute Y
 position. There is no longer a Y ADC input on GP27.
 
-After the stirrup is released, applying at least 10% of full-scale force and
-releasing to 5% or less within 500 ms generates one selected button tap on release.
+After calibration, the button press threshold is 50% of the average recorded
+combined tap peak, and the release threshold is 25%. Without calibrated
+thresholds, these default to 10% and 5% of full-scale force. Crossing the press
+threshold and returning to the release threshold within 500 ms generates one
+selected button tap on release.
 Holding longer does not tap or repeat; pressure still affects Y as above.
-The different press/release thresholds reduce noise-triggered taps. The
+The different press/release thresholds reduce noise-triggered taps. Default
 thresholds, maximum impulse duration, and button timing can be adjusted in
-`config.py` and require reflashing. A sensor timeout cancels an unfinished
-impulse; the sensor must return to the released range before another tap.
+`config.py` and require reflashing; saved thresholds override the defaults.
+A sensor timeout cancels an unfinished
+impulse; the remaining combined force must return to the released range before
+another tap. An available stirrup continues to operate if the other times out.
 
 Reads do not wait for conversions, so each latest value is reused between
 samples. If an HX711 is not ready for one second, its contribution returns
 to zero and a diagnostic identifies its DT pin. The last Y position is held
 unless the remaining inputs change it. Readings resume with the original zero
-on recovery. Button B remains disabled.
+on recovery.
 
 ## USB gamepad
 
@@ -152,8 +200,8 @@ tab: A, B, X, or Y correspond to HID buttons 1, 2, 3, or 4 respectively.
 A is the default for older saved settings. BOOTSEL is not a game button.
 These generic HID labels do not guarantee Xbox button mappings; check or map
 the selected button to gallop/sprint in the game or controller-mapping software.
-Each seven-byte report contains little-endian X/Y/yaw followed by
-the four button bits and four zero padding bits. Missing or incorrectly typed
+Each eight-byte input report contains report ID 1, little-endian X/Y/yaw,
+then the four button bits and four zero padding bits. Missing or incorrectly typed
 controls are errors; integer axis values outside the HID range are clipped.
 The HID report descriptor and packing live together in `controller/hid_report.py`;
 adding hardware controls requires extending both there, while the companion
@@ -168,8 +216,8 @@ The runtime HID interface and endpoint are allocated after the built-in CDC
 resources so their descriptors do not conflict.
 
 The companion's **Controls** tab saves the selected rein axis, stirrup tap
-button, and independent X/Y/yaw neutral regions to
-`calibration.json`. Each is 0..99% of the travel from center 32768; values
+button, input enable switches, and independent X/Y/yaw neutral regions to
+`calibration.json`. Each deadzone is 0..99% of the travel from center 32768; values
 inside it report center, and values outside it are rescaled to the full 16-bit
 range. The saved settings apply immediately and persist across resets. Existing
 calibration files without a rein-axis setting default to X.
@@ -177,6 +225,14 @@ The companion stream retains pre-deadzone values in `raw`; `cal` and HID
 reports contain the deadzone-adjusted values. Without saved settings, all
 deadzones are 0 and axis behavior is unchanged. The Y deadzone is centered
 at 32768, even though Y holds its current position after the controls are released.
+
+The reins and combined stirrups can be disabled independently in **Controls**.
+Disabled reins contribute neither steering nor Y braking; a disabled stirrup
+contributes neither Y movement nor button taps. Y holds its current position
+unless an enabled input moves it. Disabling the stirrup cancels active and
+pending taps; after re-enabling, release it before the next tap. The sensors
+continue to be read for calibration and diagnostics, including timeout errors.
+Both inputs default to enabled for existing calibration files.
 
 General min/center/max axis calibration is not implemented. The HID sender
 expects integer 16-bit axis values and boolean buttons. The companion's raw

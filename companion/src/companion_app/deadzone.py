@@ -97,6 +97,20 @@ class DeadzonePanel(ttk.Frame):
         self.load_button.pack(side=tk.LEFT, padx=(0, 4))
         self.save_button = ttk.Button(buttons, text="Save Settings", command=self.save)
         self.save_button.pack(side=tk.LEFT)
+        ttk.Label(buttons, text="Rumble limit (%):").pack(side=tk.LEFT, padx=(12, 4))
+        self.rumble_limit = tk.StringVar(value="0")
+        self.rumble_spin = tk.Spinbox(buttons, from_=0, to=100, width=4,
+                                     textvariable=self.rumble_limit)
+        self.rumble_spin.pack(side=tk.LEFT)
+        self.rumble_limit.trace_add("write", lambda *_args: self._changed())
+        ttk.Label(buttons, text="Gain (%):").pack(side=tk.LEFT, padx=(8, 4))
+        self.rumble_gain = tk.StringVar(value="100")
+        self.gain_spin = tk.Spinbox(buttons, from_=0, to=500, width=4,
+                                    textvariable=self.rumble_gain)
+        self.gain_spin.pack(side=tk.LEFT)
+        self.rumble_gain.trace_add("write", lambda *_args: self._changed())
+        self.rumble_test = ttk.Button(buttons, text="Test motor", command=self.test_rumble)
+        self.rumble_test.pack(side=tk.LEFT, padx=4)
         self.status = ttk.Label(self, text="Connect to load settings.", wraplength=590)
         self.status.pack(fill=tk.X, padx=8)
         self._update_controls()
@@ -112,6 +126,9 @@ class DeadzonePanel(ttk.Frame):
             check.configure(state=tk.NORMAL if enabled else tk.DISABLED)
         self.tap_select.configure(state="readonly" if enabled else tk.DISABLED)
         self.save_button.configure(state=tk.NORMAL if enabled else tk.DISABLED)
+        self.rumble_spin.configure(state=tk.NORMAL if enabled else tk.DISABLED)
+        self.gain_spin.configure(state=tk.NORMAL if enabled else tk.DISABLED)
+        self.rumble_test.configure(state=tk.NORMAL if enabled else tk.DISABLED)
         self.load_button.configure(
             state=tk.NORMAL if self.link.connected and idle else tk.DISABLED
         )
@@ -173,6 +190,8 @@ class DeadzonePanel(ttk.Frame):
             value.set(0)
         self.rein_axis.set("x")
         self.stirrup_button.set("A")
+        self.rumble_limit.set("0")
+        self.rumble_gain.set("100")
         for value in self.enabled_inputs.values():
             value.set(True)
         self._updating = False
@@ -197,7 +216,11 @@ class DeadzonePanel(ttk.Frame):
             return
         self._pending = (command, self._request_id)
         self._timeout = self.after(2000, self._failed)
-        self.status.configure(text="Reading settings..." if data is None else "Saving settings...")
+        self.status.configure(text={
+            "get_deadzones": "Reading settings...",
+            "save_deadzones": "Saving settings...",
+            "test_rumble": "Testing motor...",
+        }[command])
         self._update_controls()
 
     def load(self) -> None:
@@ -205,6 +228,10 @@ class DeadzonePanel(ttk.Frame):
 
     def save(self) -> None:
         if self._loaded:
+            limit = self._rumble_value()
+            gain = self._rumble_value(gain=True)
+            if limit is None or gain is None:
+                return
             data: dict = {
                 axis: value.get() for axis, value in self.values.items()
             }
@@ -213,7 +240,24 @@ class DeadzonePanel(ttk.Frame):
             data["enabled_inputs"] = {
                 name: value.get() for name, value in self.enabled_inputs.items()
             }
+            data["rumble_limit"] = limit
+            data["rumble_gain"] = gain
             self._send("save_deadzones", data)
+
+    def _rumble_value(self, *, gain: bool = False) -> int | None:
+        value = (self.rumble_gain if gain else self.rumble_limit).get()
+        maximum = 500 if gain else 100
+        if not value.isascii() or not value.isdecimal() or not 0 <= int(value) <= maximum:
+            name = "gain" if gain else "limit"
+            self.status.configure(text=f"Rumble {name} must be a whole number from 0 to {maximum}.")
+            return None
+        return int(value)
+
+    def test_rumble(self) -> None:
+        if self._loaded:
+            limit = self._rumble_value()
+            if limit is not None:
+                self._send("test_rumble", {"level": limit})
 
     def _failed(self, error: str | None = None) -> None:
         if self._timeout is not None:
@@ -270,12 +314,28 @@ class DeadzonePanel(ttk.Frame):
                     or any(type(enabled_inputs[name]) is not bool for name in INPUTS)):
                 self._failed("Controller returned invalid input settings.")
                 return
+            rumble_limit = msg.get("rumble_limit")
+            if rumble_limit is None:
+                self._failed("Controller firmware does not support rumble settings; update the firmware.")
+                return
+            if type(rumble_limit) is not int or not 0 <= rumble_limit <= 100:
+                self._failed("Controller returned an invalid rumble limit.")
+                return
+            rumble_gain = msg.get("rumble_gain")
+            if rumble_gain is None:
+                self._failed("Controller firmware does not support rumble gain; update the firmware.")
+                return
+            if type(rumble_gain) is not int or not 0 <= rumble_gain <= 500:
+                self._failed("Controller returned an invalid rumble gain.")
+                return
             self._updating = True
             for axis in AXES:
                 self.values[axis].set(zones[axis])
                 self._draw(axis)
             self.rein_axis.set(rein_axis)
             self.stirrup_button.set(stirrup_button.upper())
+            self.rumble_limit.set(str(rumble_limit))
+            self.rumble_gain.set(str(rumble_gain))
             for name in INPUTS:
                 self.enabled_inputs[name].set(enabled_inputs[name])
             self._updating = False
@@ -284,6 +344,9 @@ class DeadzonePanel(ttk.Frame):
             self.after_cancel(self._timeout)
         self._timeout = None
         self._pending = None
-        self.status.configure(text="Settings loaded." if command == "get_deadzones"
-                              else "Settings saved and applied.")
+        self.status.configure(text={
+            "get_deadzones": "Settings loaded.",
+            "save_deadzones": "Settings saved.",
+            "test_rumble": "Motor test started.",
+        }[command])
         self._update_controls()

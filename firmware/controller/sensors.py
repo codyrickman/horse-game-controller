@@ -7,15 +7,62 @@ except ImportError:  # Allows import on desktop Python for linting/tests.
 
 import config
 import json
+import math
 import time
 
 FORCE_THRESHOLD = 1638  # Approximately 5% of a calibrated half-axis.
+Y_NEUTRAL_MILLI = 32767 * 1000
+
+
+class ReinCurve:
+    """Normalized exponential through zero, medium and maximum force."""
+
+    def __init__(self, medium, maximum):
+        if not 0 < medium < maximum:
+            raise ValueError("Rein medium force must be between zero and maximum")
+        self.medium = medium
+        self.maximum = maximum
+        midpoint = medium / maximum
+        if medium * 2 == maximum:
+            self.shape = 0.0
+        else:
+            low, high = -1.0, 1.0
+            while self._response(midpoint, low) < 0.5:
+                low *= 2
+            while self._response(midpoint, high) > 0.5:
+                high *= 2
+            for _ in range(48):
+                shape = (low + high) / 2
+                if self._response(midpoint, shape) > 0.5:
+                    low = shape
+                else:
+                    high = shape
+            self.shape = (low + high) / 2
+
+    @staticmethod
+    def _response(value, shape):
+        if shape == 0:
+            return value
+        if shape < 0:
+            return math.expm1(shape * value) / math.expm1(shape)
+        return (math.exp(shape * (value - 1)) * math.expm1(-shape * value)
+                / math.expm1(-shape))
+
+    def apply(self, delta):
+        if delta <= 0:
+            return 0
+        if delta >= self.maximum:
+            return 32768
+        return max(0, min(32768, int(
+            self._response(delta / self.maximum, self.shape) * 32768 + 0.5
+        )))
 
 
 class HX711:
     """Nonblocking channel A, gain 128 load-cell reader."""
 
-    def __init__(self, dt_pin, sck_pin, full_scale_counts, direction, zero=None):
+    def __init__(self, dt_pin, sck_pin, full_scale_counts, direction, zero=None,
+                 rein_medium=None):
         if full_scale_counts <= 0 or direction not in (-1, 1):
             raise ValueError("HX711 span must be positive and direction must be 1 or -1")
         self._dt_pin = dt_pin
@@ -24,6 +71,8 @@ class HX711:
         self._full_scale_counts = full_scale_counts
         self._direction = direction
         self._zero = zero
+        self._rein_curve = (ReinCurve(rein_medium, full_scale_counts)
+                            if rein_medium is not None else None)
         self.sample = None
         self._value = 0
         self._last_ready = time.ticks_ms()
@@ -66,7 +115,8 @@ class HX711:
         if self._zero is None:
             self._zero = sample
         delta = (sample - self._zero) * self._direction
-        self._value = max(0, delta) * 32768 // self._full_scale_counts
+        self._value = (self._rein_curve.apply(delta) if self._rein_curve is not None
+                       else max(0, delta) * 32768 // self._full_scale_counts)
         self._last_ready = time.ticks_ms()
         if self._timed_out:
             print(json.dumps({"event": "sensor_ready", "pin": self._dt_pin}))
@@ -81,7 +131,10 @@ class Sensors:
         self._calibration = calibration
         if ADC is not None:
             reins = calibration.rein_calibration() if calibration is not None else None
-            stirrup = calibration.stirrup_calibration() if calibration is not None else None
+            left_stirrup = (calibration.stirrup_calibration("left")
+                            if calibration is not None else None)
+            right_stirrup = (calibration.stirrup_calibration("right")
+                             if calibration is not None else None)
             self._hx711 = self._make_load_cell(
                 config.PIN_HX711_DT, config.PIN_HX711_SCK,
                 config.HX711_FULL_SCALE_COUNTS, config.HX711_DIRECTION,
@@ -95,9 +148,14 @@ class Sensors:
             self._hx711_3 = self._make_load_cell(
                 config.PIN_HX711_3_DT, config.PIN_HX711_3_SCK,
                 config.HX711_3_FULL_SCALE_COUNTS, config.HX711_3_DIRECTION,
-                stirrup,
+                left_stirrup,
             )
-            self._y_milli = 32767 * 1000  # Inverted output starts at 32768.
+            self._hx711_4 = self._make_load_cell(
+                config.PIN_HX711_4_DT, config.PIN_HX711_4_SCK,
+                config.HX711_4_FULL_SCALE_COUNTS, config.HX711_4_DIRECTION,
+                right_stirrup,
+            )
+            self._y_milli = Y_NEUTRAL_MILLI
             self._last_y_at = time.ticks_ms()
             self._stirrup_armed = False
             self._stirrup_pressed_at = None
@@ -105,14 +163,19 @@ class Sensors:
             self._tap_changed_at = None
             self._tap_button = "a"
             self._pending_stirrup_taps = 0
+            self._stirrup_ready = (False, False)
+            self._stirrup_capture = None
         else:
-            self._hx711 = self._hx711_2 = self._hx711_3 = None
+            self._hx711 = self._hx711_2 = self._hx711_3 = self._hx711_4 = None
 
     @staticmethod
     def _make_load_cell(dt, sck, span, direction, calibration):
         if calibration is None:
             return HX711(dt, sck, span, direction)
         difference = calibration["medium"] - calibration["zero"]
+        if "max" in calibration:
+            return HX711(dt, sck, abs(calibration["max"] - calibration["zero"]),
+                         1 if difference > 0 else -1, calibration["zero"], abs(difference))
         return HX711(dt, sck, abs(difference) * 2, 1 if difference > 0 else -1,
                      calibration["zero"])
 
@@ -129,8 +192,57 @@ class Sensors:
             return None
         return self._hx711_3.sample
 
-    def _stirrup_button(self, force, now):
-        if self._hx711_3.sample is None:
+    def stirrup_readings(self):
+        if self._hx711_3 is None or self._hx711_4 is None:
+            return None
+        left, right = self._hx711_3.sample, self._hx711_4.sample
+        if left is None or right is None:
+            return None
+        return {"left": left, "right": right}
+
+    def start_stirrup_capture(self):
+        if self.stirrup_readings() is None:
+            raise ValueError("Both stirrup sensors must be connected and ready.")
+        self._stirrup_capture = {
+            "samples": [], "started_at": time.ticks_ms(), "last_at": None, "error": None,
+        }
+
+    def finish_stirrup_capture(self):
+        capture = self._stirrup_capture
+        self._stirrup_capture = None
+        if capture is None:
+            raise ValueError("Stirrup recording has not started.")
+        if time.ticks_diff(time.ticks_ms(), capture["started_at"]) > 30000:
+            raise ValueError("Stirrup recording exceeded 30 seconds; try again.")
+        if capture["error"]:
+            raise ValueError(capture["error"])
+        if not capture["samples"]:
+            raise ValueError("No stirrup samples recorded.")
+        return capture["samples"]
+
+    def _record_stirrups(self, now):
+        capture = self._stirrup_capture
+        if capture is None or capture["error"]:
+            return
+        if time.ticks_diff(now, capture["started_at"]) > 30000:
+            capture["error"] = "Stirrup recording exceeded 30 seconds; try again."
+            return
+        readings = self.stirrup_readings()
+        if readings is None:
+            capture["error"] = "Both stirrup sensors must remain connected and ready."
+        elif capture["last_at"] is None or time.ticks_diff(now, capture["last_at"]) >= 50:
+            if len(capture["samples"]) >= 600:
+                capture["error"] = "Stirrup recording exceeded 30 seconds; try again."
+            else:
+                capture["samples"].append([readings["left"], readings["right"]])
+                capture["last_at"] = now
+
+    def _stirrup_button(self, force, now, enabled):
+        ready = (self._hx711_3.sample is not None, self._hx711_4.sample is not None)
+        lost_sensor = any(was and not is_ready
+                          for was, is_ready in zip(self._stirrup_ready, ready))
+        self._stirrup_ready = ready
+        if not enabled or not any(ready) or lost_sensor:
             self._stirrup_armed = False
             self._stirrup_pressed_at = None
             self._tap_active = False
@@ -138,14 +250,18 @@ class Sensors:
             self._pending_stirrup_taps = 0
             return False
 
-        if force <= config.STIRRUP_TAP_RELEASE_THRESHOLD:
+        thresholds = (self._calibration.stirrup_thresholds()
+                      if self._calibration is not None else None)
+        release_threshold = thresholds["release"] if thresholds else config.STIRRUP_TAP_RELEASE_THRESHOLD
+        press_threshold = thresholds["press"] if thresholds else config.STIRRUP_TAP_PRESS_THRESHOLD
+        if force <= release_threshold:
             if self._stirrup_pressed_at is not None:
                 duration = time.ticks_diff(now, self._stirrup_pressed_at)
                 if 0 <= duration <= config.STIRRUP_TAP_MAX_MS:
                     self._pending_stirrup_taps += 1
                 self._stirrup_pressed_at = None
             self._stirrup_armed = True
-        elif force >= config.STIRRUP_TAP_PRESS_THRESHOLD and self._stirrup_armed:
+        elif force >= press_threshold and self._stirrup_armed:
             self._stirrup_pressed_at = now
             self._stirrup_armed = False
 
@@ -173,7 +289,13 @@ class Sensors:
             }
         right = self._hx711.read()
         left = self._hx711_2.read()
-        stirrup = self._hx711_3.read()
+        stirrup = self._hx711_3.read() + self._hx711_4.read()
+        enabled = (self._calibration.enabled_inputs() if self._calibration is not None
+                   else {"reins": True, "stirrup": True})
+        if not enabled["reins"]:
+            right = left = 0
+        if not enabled["stirrup"]:
+            stirrup = 0
         rein_value = max(0, min(65535, 32768 + right - left))
         rein_axis = self._calibration.rein_axis() if self._calibration is not None else "x"
         both_pulled = max(0, min(left, right) - FORCE_THRESHOLD)
@@ -181,13 +303,15 @@ class Sensors:
         stirrup_force = stirrup_force * 32768 // (32768 - FORCE_THRESHOLD)
         force = stirrup_force - min(both_pulled, 32768)
         now = time.ticks_ms()
+        self._record_stirrups(now)
         elapsed = max(0, time.ticks_diff(now, self._last_y_at))
         self._last_y_at = now
         movement = abs(force) * config.Y_AXIS_RATE_PER_SECOND * elapsed // 32768
+        minimum = min(self._y_milli, Y_NEUTRAL_MILLI) if force < 0 else 0
         self._y_milli = max(
-            0, min(65535 * 1000, self._y_milli + (movement if force >= 0 else -movement))
+            minimum, min(65535 * 1000, self._y_milli + (movement if force >= 0 else -movement))
         )
-        tap = self._stirrup_button(stirrup, now)
+        tap = self._stirrup_button(stirrup, now, enabled["stirrup"])
 
         return {
             "x": rein_value if rein_axis == "x" else 32768,

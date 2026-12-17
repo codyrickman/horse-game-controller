@@ -45,7 +45,16 @@ class Calibration:
             raise ValueError("Rein calibration must be an object")
         result = {}
         for side in ("left", "right"):
-            result[side] = cls.validate_load_cell(data.get(side), "%s rein" % side)
+            values = data.get(side)
+            result[side] = cls.validate_load_cell(values, "%s rein" % side)
+            if "max" in values:
+                maximum = values["max"]
+                if type(maximum) is not int or not -8388608 <= maximum <= 8388607:
+                    raise ValueError("%s rein readings must be signed 24-bit integers" % side)
+                zero, medium = result[side]["zero"], result[side]["medium"]
+                if (medium - zero) * (maximum - medium) <= 0:
+                    raise ValueError("%s rein maximum must be beyond medium force" % side)
+                result[side]["max"] = maximum
         return result
 
     def rein_calibration(self):
@@ -61,13 +70,15 @@ class Calibration:
         updated.save(path)
         self.data = candidate
 
-    def stirrup_calibration(self):
+    def stirrup_calibration(self, side="left"):
         if "stirrups" not in self.data:
             return None
         stirrups = self.data["stirrups"]
         if not isinstance(stirrups, dict):
             raise ValueError("Stirrup calibration must be an object")
-        return self.validate_load_cell(stirrups.get("left"), "left stirrup")
+        if side == "right" and side not in stirrups:
+            return None
+        return self.validate_load_cell(stirrups.get(side), "%s stirrup" % side)
 
     def save_stirrup(self, data: object, path: str) -> None:
         left = self.validate_load_cell(data, "left stirrup")
@@ -78,7 +89,38 @@ class Calibration:
         stirrups = dict(existing)
         stirrups["left"] = left
         candidate["stirrups"] = stirrups
+        candidate.pop("stirrup_thresholds", None)
         Calibration(candidate).save(path)
+        self.data = candidate
+
+    @staticmethod
+    def validate_stirrup_thresholds(thresholds):
+        if not isinstance(thresholds, dict):
+            raise ValueError("Stirrup thresholds must be an object")
+        press, release = thresholds.get("press"), thresholds.get("release")
+        if (type(press) is not int or type(release) is not int
+                or not 0 <= release < press <= 65536):
+            raise ValueError("Invalid stirrup thresholds")
+        return {"press": press, "release": release}
+
+    def stirrup_thresholds(self):
+        if "stirrup_thresholds" not in self.data:
+            return None
+        return self.validate_stirrup_thresholds(self.data["stirrup_thresholds"])
+
+    def save_stirrups(self, data, path):
+        if not isinstance(data, dict):
+            raise ValueError("Stirrup calibration must be an object")
+        stirrups = {
+            side: self.validate_load_cell(data.get(side), "%s stirrup" % side)
+            for side in ("left", "right")
+        }
+        candidate = dict(self.data)
+        candidate["stirrups"] = stirrups
+        candidate["stirrup_thresholds"] = data.get("thresholds")
+        updated = Calibration(candidate)
+        updated.stirrup_thresholds()
+        updated.save(path)
         self.data = candidate
 
     @staticmethod
@@ -116,6 +158,39 @@ class Calibration:
     def stirrup_button(self) -> str:
         return self.validate_stirrup_button(self.data.get("stirrup_button", "a"))
 
+    @staticmethod
+    def validate_enabled_inputs(values: object) -> dict:
+        if not isinstance(values, dict):
+            raise ValueError("Enabled inputs must be an object")
+        if set(values) != {"reins", "stirrup"}:
+            raise ValueError("Enabled inputs must contain reins and stirrup")
+        if any(type(values[name]) is not bool for name in ("reins", "stirrup")):
+            raise ValueError("Enabled inputs must be booleans")
+        return {"reins": values["reins"], "stirrup": values["stirrup"]}
+
+    def enabled_inputs(self) -> dict:
+        return self.validate_enabled_inputs(
+            self.data.get("enabled_inputs", {"reins": True, "stirrup": True})
+        )
+
+    @staticmethod
+    def validate_rumble_limit(percent):
+        if type(percent) is not int or not 0 <= percent <= 100:
+            raise ValueError("Rumble limit must be an integer from 0 to 100")
+        return percent
+
+    def rumble_limit(self):
+        return self.validate_rumble_limit(self.data.get("rumble_limit", 0))
+
+    @staticmethod
+    def validate_rumble_gain(percent):
+        if type(percent) is not int or not 0 <= percent <= 500:
+            raise ValueError("Rumble gain must be an integer from 0 to 500")
+        return percent
+
+    def rumble_gain(self):
+        return self.validate_rumble_gain(self.data.get("rumble_gain", 100))
+
     def save_deadzones(self, data: dict, path: str) -> None:
         zones = self.validate_deadzones(data)
         if "yaw" not in data:
@@ -126,6 +201,12 @@ class Calibration:
             candidate["rein_axis"] = self.validate_rein_axis(data["rein_axis"])
         if "stirrup_button" in data:
             candidate["stirrup_button"] = self.validate_stirrup_button(data["stirrup_button"])
+        if "enabled_inputs" in data:
+            candidate["enabled_inputs"] = self.validate_enabled_inputs(data["enabled_inputs"])
+        if "rumble_limit" in data:
+            candidate["rumble_limit"] = self.validate_rumble_limit(data["rumble_limit"])
+        if "rumble_gain" in data:
+            candidate["rumble_gain"] = self.validate_rumble_gain(data["rumble_gain"])
         Calibration(candidate).save(path)
         self.data = candidate
 

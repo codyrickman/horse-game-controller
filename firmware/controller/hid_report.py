@@ -3,11 +3,14 @@
 import struct
 import time
 
+from controller import force_feedback
+
 
 REPORT_DESCRIPTOR = bytes((
     0x05, 0x01,              # Generic Desktop
     0x09, 0x05,              # Game Pad
     0xA1, 0x01,              # Application collection
+    0x85, 0x01,              # Input report ID
     0x09, 0x30, 0x09, 0x31, 0x09, 0x35,  # X, Y, Rz (yaw)
     0x15, 0x00,              # Logical minimum 0
     0x27, 0xFF, 0xFF, 0x00, 0x00,  # Logical maximum 65535
@@ -20,9 +23,8 @@ REPORT_DESCRIPTOR = bytes((
     0x81, 0x02,
     0x75, 0x04, 0x95, 0x01,  # Four padding bits
     0x81, 0x03,
-    0xC0,
-))
-REPORT_SIZE = 7
+)) + force_feedback.REPORT_DESCRIPTOR + b"\xc0"
+REPORT_SIZE = 8
 HID_DESCRIPTOR = struct.pack("<BBHBBBH", 9, 0x21, 0x0111, 0, 1, 0x22, len(REPORT_DESCRIPTOR))
 _reporter = None
 
@@ -62,7 +64,10 @@ class HidReporter:
         ))
         struct.pack_into("<H", self.config_descriptor, 2, len(self.config_descriptor))
         self.config_descriptor[4] += 1
-        self.report = struct.pack("<HHHB", 32768, 32768, 32768, 0)
+        self.report = b"\x01" + struct.pack("<HHHB", 32768, 32768, 32768, 0)
+        self.feedback = force_feedback.ForceFeedback()
+        self._control_data = None
+        self._control_error = None
         self.idle_rate = 0
         self._configured = False
         self._inflight = None
@@ -80,14 +85,33 @@ class HidReporter:
         self._inflight = None
         self._last_sent = None
         self.idle_rate = 0
+        self._control_data = None
+        self.feedback.reset()
 
     def control_transfer(self, stage: int, request):
         request_type, code, value, index, length = struct.unpack("<BBHHH", request)
         if index != self.interface:
             return False
-        if request_type == 0x21 and code == 0x0A and (value & 0xFF) == 0 and length == 0:
+        if request_type == 0x21 and code == 0x0A and (value & 0xFF) in (0, 1) and length == 0:
             if stage == 3:
                 self.idle_rate = value >> 8
+            return True
+        report_type, report_id = value >> 8, value & 0xFF
+        if request_type == 0x21 and code == 9:
+            expected_type = 3 if report_id == force_feedback.CREATE_EFFECT else 2
+            expected_length = force_feedback.REPORT_LENGTHS.get(report_id)
+            if report_type != expected_type or length != expected_length:
+                return False
+            if stage == 1:
+                self._control_data = bytearray(length)
+                return self._control_data
+            if stage == 3:
+                data = self._control_data
+                self._control_data = None
+                if data is None or data[0] != report_id:
+                    self._control_error = "Invalid HID force-feedback report"
+                    return False
+                self.feedback.receive(data)
             return True
         if stage != 1:
             return True
@@ -97,8 +121,12 @@ class HidReporter:
             if value == 0x2100:
                 return HID_DESCRIPTOR[:length]
         elif request_type == 0xA1:
-            if code == 1 and value == 0x0100:
+            if code == 1 and value == 0x0101:
                 return self.report[:length]
+            if code == 1 and report_type == 3:
+                feature = self.feedback.feature(report_id)
+                if feature is not None:
+                    return feature[:length]
             if code == 2 and value == 0 and length == 1:
                 return bytes((self.idle_rate,))
         return False
@@ -122,7 +150,10 @@ class HidReporter:
         if self._transfer_error is not None:
             print("USB HID transfer failed (result=%s, bytes=%s)" % self._transfer_error)
             self._transfer_error = None
-        self.report = pack_report(state)
+        if self._control_error is not None:
+            print(self._control_error)
+            self._control_error = None
+        self.report = b"\x01" + pack_report(state)
         if not self._configured or self._inflight is not None or not self.usb.active():
             return False
         idle_due = self.idle_rate and time.ticks_diff(

@@ -13,8 +13,13 @@ Protocol (newline-delimited JSON):
   {"cmd": "save_reins", "data": {...}}    -> persist rein calibration
   {"cmd": "capture_stirrup"}              -> signed left stirrup HX711 reading
   {"cmd": "save_stirrup", "data": {...}}  -> persist left stirrup calibration
+  {"cmd": "capture_stirrups"}             -> signed readings from both stirrups
+  {"cmd": "start_stirrup_capture"}        -> begin recording raw stirrup samples
+  {"cmd": "finish_stirrup_capture"}       -> return recorded samples
+  {"cmd": "save_stirrups", "data": {...}} -> persist both calibrations and thresholds
   {"cmd": "get_deadzones"}                -> read deadzones and control settings
   {"cmd": "save_deadzones", "data": {...}} -> persist deadzones and control settings
+  {"cmd": "test_rumble", "data": {"level": 0..100}} -> 500 ms motor test
   {"cmd": "reset_controller"}             -> acknowledge and reboot
 """
 
@@ -32,7 +37,8 @@ except ImportError:
 class CompanionLink:
     """Handles companion-app commands over USB serial."""
 
-    def __init__(self):
+    def __init__(self, rumble=None):
+        self.rumble = rumble
         self.streaming = False
         if select is not None:
             self._poll = select.poll()
@@ -79,6 +85,14 @@ class CompanionLink:
                     calibration.validate_rein_axis(data["rein_axis"])
                 if "stirrup_button" in data:
                     calibration.validate_stirrup_button(data["stirrup_button"])
+                if "stirrup_thresholds" in data:
+                    calibration.validate_stirrup_thresholds(data["stirrup_thresholds"])
+                if "enabled_inputs" in data:
+                    calibration.validate_enabled_inputs(data["enabled_inputs"])
+                if "rumble_limit" in data:
+                    calibration.validate_rumble_limit(data["rumble_limit"])
+                if "rumble_gain" in data:
+                    calibration.validate_rumble_gain(data["rumble_gain"])
             except ValueError as error:
                 print(json.dumps({"ok": False, "error": str(error)}))
             else:
@@ -118,18 +132,50 @@ class CompanionLink:
                                   "ok": False, "error": str(error)}))
             else:
                 print(json.dumps({"cmd": cmd, "id": msg.get("id"), "ok": True}))
+        elif cmd == "capture_stirrups":
+            readings = sensors.stirrup_readings()
+            if readings is None:
+                print(json.dumps({"cmd": cmd, "id": msg.get("id"), "ok": False,
+                                  "error": "Both stirrup sensors must be connected and ready."}))
+            else:
+                print(json.dumps({"cmd": cmd, "id": msg.get("id"), "ok": True,
+                                  "readings": readings}))
+        elif cmd in ("start_stirrup_capture", "finish_stirrup_capture"):
+            try:
+                if cmd == "start_stirrup_capture":
+                    sensors.start_stirrup_capture()
+                    result = {"cmd": cmd, "id": msg.get("id"), "ok": True}
+                else:
+                    result = {"cmd": cmd, "id": msg.get("id"), "ok": True,
+                              "samples": sensors.finish_stirrup_capture()}
+            except ValueError as error:
+                result = {"cmd": cmd, "id": msg.get("id"), "ok": False, "error": str(error)}
+            print(json.dumps(result))
+        elif cmd == "save_stirrups":
+            try:
+                calibration.save_stirrups(msg.get("data"), config.CALIBRATION_FILE)
+            except (ValueError, OSError) as error:
+                print(json.dumps({"cmd": cmd, "id": msg.get("id"),
+                                  "ok": False, "error": str(error)}))
+            else:
+                print(json.dumps({"cmd": cmd, "id": msg.get("id"), "ok": True}))
         elif cmd == "get_deadzones":
             try:
                 zones = calibration.deadzones()
                 rein_axis = calibration.rein_axis()
                 stirrup_button = calibration.stirrup_button()
+                enabled_inputs = calibration.enabled_inputs()
+                rumble_limit = calibration.rumble_limit()
+                rumble_gain = calibration.rumble_gain()
             except ValueError as error:
                 print(json.dumps({"cmd": cmd, "id": msg.get("id"),
                                   "ok": False, "error": str(error)}))
             else:
                 print(json.dumps({"cmd": cmd, "id": msg.get("id"),
                                   "ok": True, "deadzones": zones, "rein_axis": rein_axis,
-                                  "stirrup_button": stirrup_button}))
+                                  "stirrup_button": stirrup_button,
+                                  "enabled_inputs": enabled_inputs, "rumble_limit": rumble_limit,
+                                  "rumble_gain": rumble_gain}))
         elif cmd == "save_deadzones":
             try:
                 calibration.save_deadzones(msg.get("data"), config.CALIBRATION_FILE)
@@ -144,5 +190,19 @@ class CompanionLink:
             print(json.dumps({"cmd": cmd, "id": msg.get("id"), "ok": True}))
             time.sleep_ms(250)
             machine.reset()
+        elif cmd == "test_rumble":
+            try:
+                data = msg.get("data")
+                if not isinstance(data, dict):
+                    raise ValueError("Rumble test requires a level.")
+                level = calibration.validate_rumble_limit(data.get("level"))
+                if self.rumble is None:
+                    raise ValueError("Rumble motor is unavailable.")
+                self.rumble.test(level)
+            except (ValueError, OSError) as error:
+                print(json.dumps({"cmd": cmd, "id": msg.get("id"), "ok": False,
+                                  "error": str(error)}))
+            else:
+                print(json.dumps({"cmd": cmd, "id": msg.get("id"), "ok": True}))
         else:
             print(json.dumps({"ok": False, "error": "unknown cmd"}))

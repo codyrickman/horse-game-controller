@@ -12,9 +12,41 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "companion/src"))
 
 from companion_app.charts import ControllerChartsPanel, ControllerState, HISTORY_LENGTH
 from companion_app.app import App
-from companion_app.calibration import CalibrationPanel
+from companion_app.calibration import CalibrationPanel, calibrate_stirrup_taps
 from companion_app.deadzone import DeadzonePanel
 from companion_app.live_view import LiveViewPanel
+
+
+class StirrupTapCalibrationTests(unittest.TestCase):
+    def test_five_taps_calibrate_both_polarities_and_thresholds(self):
+        samples = [[1000, -1000]]
+        for _ in range(5):
+            samples.extend([[1100, -1200], [1000, -1000]])
+        self.assertEqual(calibrate_stirrup_taps({"left": 1000, "right": -1000}, samples), {
+            "left": {"zero": 1000, "medium": 1100},
+            "right": {"zero": -1000, "medium": -1200},
+            "thresholds": {"press": 16384, "release": 8192},
+        })
+
+    def test_threshold_uses_combined_peak_not_sum_of_separate_peaks(self):
+        samples = [[0, 0]]
+        for _ in range(5):
+            samples.extend([[100, 0], [0, -100], [0, 0]])
+        result = calibrate_stirrup_taps({"left": 0, "right": 0}, samples)
+        self.assertEqual(result["thresholds"], {"press": 8192, "release": 4096})
+
+    def test_rejects_bad_recordings(self):
+        neutral = {"left": 0, "right": 0}
+        cases = (
+            [[0, 0], [100, 100], [0, 0]] * 4,
+            [[0, 0], [100, 0], [0, 0]] * 5,
+            [[0, 0], [100, 100], [0, 0]] * 4 + [[-100, 100], [0, 0]],
+            [[0, 0], [100, True], [0, 0]],
+            [[0, 0], [100, 100]],
+        )
+        for samples in cases:
+            with self.subTest(samples=samples), self.assertRaises(ValueError):
+                calibrate_stirrup_taps(neutral, samples)
 
 
 class ControllerStateTests(unittest.TestCase):
@@ -135,7 +167,8 @@ class ControllerChartWidgetTests(unittest.TestCase):
             {"ok": True},
             {"cmd": "get_deadzones", "id": 1, "ok": True,
              "deadzones": {"x": 10, "y": 5, "yaw": 3}, "rein_axis": "x",
-             "stirrup_button": "a"},
+             "stirrup_button": "a", "enabled_inputs": {"reins": True, "stirrup": True},
+             "rumble_limit": 0, "rumble_gain": 100},
             {"raw": {"x": 12, "button_a": False}, "cal": {"x": 12}},
             {"ok": True, "calibration": calibration},
             {"raw": {"x": 34, "button_a": True}, "cal": {"x": 34}},
@@ -210,17 +243,23 @@ class ControllerChartWidgetTests(unittest.TestCase):
                                   "readings": {"left": -400, "right": -100}})
             panel._rein_action()
             panel.handle_message({"cmd": "capture_reins", "id": 3, "ok": True,
+                                  "readings": {"left": -900, "right": -100}})
+            panel._rein_action()
+            panel.handle_message({"cmd": "capture_reins", "id": 4, "ok": True,
                                   "readings": {"left": 100, "right": 900}})
-            self.assertEqual(panel._rein_stage, 3)
+            panel._rein_action()
+            panel.handle_message({"cmd": "capture_reins", "id": 5, "ok": True,
+                                  "readings": {"left": 100, "right": 1900}})
+            self.assertEqual(panel._rein_stage, 5)
             panel._rein_action()
             self.assertEqual(link.send.call_args.args[0], {
-                "cmd": "save_reins", "id": 4,
-                "data": {"left": {"zero": 100, "medium": -400},
-                         "right": {"zero": -100, "medium": 900}},
+                "cmd": "save_reins", "id": 6,
+                "data": {"left": {"zero": 100, "medium": -400, "max": -900},
+                         "right": {"zero": -100, "medium": 900, "max": 1900}},
             })
-            panel.handle_message({"cmd": "save_reins", "id": 4, "ok": True})
-            self.assertEqual(link.send.call_args.args[0], {"cmd": "reset_controller", "id": 5})
-            panel.handle_message({"cmd": "reset_controller", "id": 5, "ok": True})
+            panel.handle_message({"cmd": "save_reins", "id": 6, "ok": True})
+            self.assertEqual(link.send.call_args.args[0], {"cmd": "reset_controller", "id": 7})
+            panel.handle_message({"cmd": "reset_controller", "id": 7, "ok": True})
             on_restart.assert_called_once_with()
             self.assertEqual(panel._rein_stage, 0)
             self.assertIn("Reconnect", panel.status.cget("text"))
@@ -253,11 +292,22 @@ class ControllerChartWidgetTests(unittest.TestCase):
                                       "readings": {"left": 5, "right": 2}})
                 panel._rein_action()
                 panel.handle_message({"cmd": "capture_reins", "id": 5, "ok": True,
+                                      "readings": {"left": 5, "right": 2}})
+                self.assertEqual(panel._rein_stage, 2)
+                self.assertIn("beyond medium", error.call_args.args[1])
+                panel._rein_action()
+                panel.handle_message({"cmd": "capture_reins", "id": 6, "ok": True,
+                                      "readings": {"left": 9, "right": 2}})
+                panel._rein_action()
+                panel.handle_message({"cmd": "capture_reins", "id": 7, "ok": True,
                                       "readings": {"left": 1, "right": 7}})
                 panel._rein_action()
-                panel.handle_message({"cmd": "save_reins", "id": 6, "ok": False,
+                panel.handle_message({"cmd": "capture_reins", "id": 8, "ok": True,
+                                      "readings": {"left": 1, "right": 12}})
+                panel._rein_action()
+                panel.handle_message({"cmd": "save_reins", "id": 9, "ok": False,
                                       "error": "disk full"})
-                self.assertEqual(panel._rein_stage, 3)
+                self.assertEqual(panel._rein_stage, 5)
                 self.assertIn("disk full", error.call_args.args[1])
                 self.assertEqual(link.send.call_args.args[0]["cmd"], "save_reins")
         finally:
@@ -272,24 +322,30 @@ class ControllerChartWidgetTests(unittest.TestCase):
         panel = CalibrationPanel(self.root, link, on_restart)
         try:
             panel._stirrup_action()
-            self.assertEqual(link.send.call_args.args[0], {"cmd": "capture_stirrup", "id": 1})
+            self.assertEqual(link.send.call_args.args[0], {"cmd": "capture_stirrups", "id": 1})
             self.assertEqual(str(panel.rein_button["state"]), "disabled")
-            panel.handle_message({"cmd": "capture_stirrup", "id": 99,
-                                  "ok": True, "reading": 99})
+            panel.handle_message({"cmd": "capture_stirrups", "id": 99,
+                                  "ok": True, "readings": {"left": 99, "right": 99}})
             self.assertEqual(panel._stirrup_stage, 0)
-            panel.handle_message({"cmd": "capture_stirrup", "id": 1,
-                                  "ok": True, "reading": 500})
+            panel.handle_message({"cmd": "capture_stirrups", "id": 1,
+                                  "ok": True, "readings": {"left": 500, "right": 100}})
             panel._stirrup_action()
-            panel.handle_message({"cmd": "capture_stirrup", "id": 2,
-                                  "ok": True, "reading": -500})
+            panel.handle_message({"cmd": "start_stirrup_capture", "id": 2, "ok": True})
+            panel._stirrup_action()
+            panel.handle_message({"cmd": "finish_stirrup_capture", "id": 3, "ok": True,
+                                  "samples": [[500, 100], [-500, 1100]] * 5 + [[500, 100]]})
             panel._stirrup_action()
             self.assertEqual(link.send.call_args.args[0], {
-                "cmd": "save_stirrup", "id": 3,
-                "data": {"zero": 500, "medium": -500},
+                "cmd": "save_stirrups", "id": 4,
+                "data": {
+                    "left": {"zero": 500, "medium": -500},
+                    "right": {"zero": 100, "medium": 1100},
+                    "thresholds": {"press": 16384, "release": 8192},
+                },
             })
-            panel.handle_message({"cmd": "save_stirrup", "id": 3, "ok": True})
-            self.assertEqual(link.send.call_args.args[0], {"cmd": "reset_controller", "id": 4})
-            panel.handle_message({"cmd": "reset_controller", "id": 4, "ok": True})
+            panel.handle_message({"cmd": "save_stirrups", "id": 4, "ok": True})
+            self.assertEqual(link.send.call_args.args[0], {"cmd": "reset_controller", "id": 5})
+            panel.handle_message({"cmd": "reset_controller", "id": 5, "ok": True})
             on_restart.assert_called_once_with()
             self.assertEqual(panel._stirrup_stage, 0)
         finally:
@@ -304,27 +360,31 @@ class ControllerChartWidgetTests(unittest.TestCase):
         try:
             with patch("companion_app.calibration.messagebox.showerror") as error:
                 panel._stirrup_action()
-                panel.handle_message({"cmd": "capture_stirrup", "id": 1,
+                panel.handle_message({"cmd": "capture_stirrups", "id": 1,
                                       "ok": False, "error": "Sensor not ready"})
                 self.assertEqual(panel._stirrup_stage, 0)
                 self.assertEqual(error.call_args.args[0], "Stirrup calibration")
                 panel._stirrup_action()
-                panel.handle_message({"cmd": "capture_stirrup", "id": 2,
-                                      "ok": True, "reading": 100})
+                panel.handle_message({"cmd": "capture_stirrups", "id": 2,
+                                      "ok": True, "readings": {"left": 100, "right": 100}})
                 panel._stirrup_action()
-                panel.handle_message({"cmd": "capture_stirrup", "id": 3,
-                                      "ok": True, "reading": 100})
+                panel.handle_message({"cmd": "start_stirrup_capture", "id": 3, "ok": True})
+                panel._stirrup_action()
+                panel.handle_message({"cmd": "finish_stirrup_capture", "id": 4,
+                                      "ok": True, "samples": [[100, 100]]})
                 self.assertEqual(panel._stirrup_stage, 1)
-                self.assertIn("No change", error.call_args.args[1])
+                self.assertIn("Both stirrups", error.call_args.args[1])
                 panel._stirrup_action()
-                panel.handle_message({"cmd": "capture_stirrup", "id": 4,
-                                      "ok": True, "reading": 300})
+                panel.handle_message({"cmd": "start_stirrup_capture", "id": 5, "ok": True})
                 panel._stirrup_action()
-                panel.handle_message({"cmd": "save_stirrup", "id": 5,
+                panel.handle_message({"cmd": "finish_stirrup_capture", "id": 6, "ok": True,
+                                      "samples": [[100, 100], [300, 300]] * 5 + [[100, 100]]})
+                panel._stirrup_action()
+                panel.handle_message({"cmd": "save_stirrups", "id": 7,
                                       "ok": False, "error": "disk full"})
-                self.assertEqual(panel._stirrup_stage, 2)
+                self.assertEqual(panel._stirrup_stage, 3)
                 self.assertEqual(error.call_args.args[0], "Stirrup calibration")
-                self.assertEqual(link.send.call_args.args[0]["cmd"], "save_stirrup")
+                self.assertEqual(link.send.call_args.args[0]["cmd"], "save_stirrups")
         finally:
             panel.reset()
             panel.destroy()
@@ -395,14 +455,19 @@ class ControllerChartWidgetTests(unittest.TestCase):
             self.assertFalse(panel._loaded)
             panel.handle_message({"cmd": "get_deadzones", "id": 1, "ok": True,
                                   "deadzones": {"x": 10, "y": 20, "yaw": 15},
-                                  "rein_axis": "yaw", "stirrup_button": "y"})
+                                  "rein_axis": "yaw", "stirrup_button": "y",
+                                  "enabled_inputs": {"reins": True, "stirrup": False},
+                                  "rumble_limit": 35, "rumble_gain": 100})
             self.root.update()
             self.assertEqual(panel.values["x"].get(), 10)
             self.assertEqual(panel.values["y"].get(), 20)
             self.assertEqual(panel.values["yaw"].get(), 15)
             self.assertEqual(panel.rein_axis.get(), "yaw")
             self.assertEqual(panel.stirrup_button.get(), "Y")
-            self.assertEqual(panel.status.cget("text"), "Settings loaded.")
+            self.assertFalse(panel.enabled_inputs["stirrup"].get())
+            self.assertEqual(panel.rumble_limit.get(), "35")
+            self.assertEqual(panel.rumble_gain.get(), "100")
+            self.assertIn("Settings loaded.", panel.status.cget("text"))
             panel.update_snapshot({"x": 34000, "y": 1000, "yaw": 35000},
                                   {"x": 32768, "y": 0, "yaw": 32768})
             self.assertEqual(panel.readings["x"].cget("text"),
@@ -423,6 +488,9 @@ class ControllerChartWidgetTests(unittest.TestCase):
             panel.sliders["yaw"].set(30)
             panel.rein_axis.set("x")
             panel.stirrup_button.set("B")
+            panel.enabled_inputs["reins"].set(False)
+            panel.rumble_limit.set("65")
+            panel.rumble_gain.set("200")
             self.root.update()
             self.assertIn("Unsaved", panel.status.cget("text"))
             shaded_after = canvas.coords(canvas.find_all()[1])
@@ -432,18 +500,29 @@ class ControllerChartWidgetTests(unittest.TestCase):
             self.assertEqual(link.send.call_args.args[0], {
                 "cmd": "save_deadzones", "id": 2,
                 "data": {"x": 25, "y": 20, "yaw": 30, "rein_axis": "x",
-                         "stirrup_button": "b"},
+                         "stirrup_button": "b",
+                         "enabled_inputs": {"reins": False, "stirrup": False},
+                         "rumble_limit": 65, "rumble_gain": 200},
             })
             self.assertEqual(str(panel.save_button["state"]), "disabled")
             panel.handle_message({"cmd": "save_deadzones", "id": 2, "ok": True})
-            self.assertIn("saved and applied", panel.status.cget("text"))
+            self.assertIn("Settings saved.", panel.status.cget("text"))
             panel.load()
             panel.handle_message({"cmd": "get_deadzones", "id": 3, "ok": True,
                                   "deadzones": {"x": 25, "y": 20, "yaw": 30},
-                                  "rein_axis": "x", "stirrup_button": "b"})
+                                  "rein_axis": "x", "stirrup_button": "b",
+                                  "enabled_inputs": {"reins": False, "stirrup": False},
+                                  "rumble_limit": 65, "rumble_gain": 200})
             self.assertEqual(panel.values["x"].get(), 25)
             self.assertEqual(panel.values["yaw"].get(), 30)
             self.assertEqual(panel.stirrup_button.get(), "B")
+            self.assertFalse(panel.enabled_inputs["reins"].get())
+            self.assertEqual(panel.rumble_gain.get(), "200")
+            panel.test_rumble()
+            self.assertEqual(link.send.call_args.args[0],
+                             {"cmd": "test_rumble", "id": 4, "data": {"level": 65}})
+            panel.handle_message({"cmd": "test_rumble", "id": 4, "ok": True})
+            self.assertIn("Motor test started.", panel.status.cget("text"))
         finally:
             panel.reset()
             panel.destroy()
@@ -463,7 +542,9 @@ class ControllerChartWidgetTests(unittest.TestCase):
             panel.load()
             panel.handle_message({"cmd": "get_deadzones", "id": 2, "ok": True,
                                   "deadzones": {"x": 0, "y": 0, "yaw": 0},
-                                  "rein_axis": "x", "stirrup_button": "a"})
+                                  "rein_axis": "x", "stirrup_button": "a",
+                                  "enabled_inputs": {"reins": True, "stirrup": True},
+                                  "rumble_limit": 0, "rumble_gain": 100})
             panel.save()
             panel._failed()
             self.assertIn("may have succeeded", panel.status.cget("text"))
@@ -536,6 +617,79 @@ class ControllerChartWidgetTests(unittest.TestCase):
             panel.reset()
             panel.destroy()
 
+    def test_input_settings_reject_missing_or_invalid_controller_setting(self):
+        link = Mock(connected=True)
+        link.send.return_value = True
+        panel = DeadzonePanel(self.root, link)
+        try:
+            for index, value in enumerate((None, {}, {"reins": 1, "stirrup": False}), start=1):
+                panel.load()
+                message = {"cmd": "get_deadzones", "id": index, "ok": True,
+                           "deadzones": {"x": 0, "y": 0, "yaw": 0},
+                           "rein_axis": "x", "stirrup_button": "a"}
+                if value is not None:
+                    message["enabled_inputs"] = value
+                panel.handle_message(message)
+                self.assertFalse(panel._loaded)
+                self.assertIn("update the firmware" if value is None else "invalid input settings",
+                              panel.status.cget("text"))
+        finally:
+            panel.reset()
+            panel.destroy()
+
+    def test_rumble_settings_validate_input_and_report_test_failure(self):
+        link = Mock(connected=True)
+        link.send.return_value = True
+        panel = DeadzonePanel(self.root, link)
+        try:
+            panel.load()
+            panel.handle_message({"cmd": "get_deadzones", "id": 1, "ok": True,
+                                  "deadzones": {"x": 0, "y": 0, "yaw": 0},
+                                  "rein_axis": "x", "stirrup_button": "a",
+                                  "enabled_inputs": {"reins": True, "stirrup": True},
+                                  "rumble_limit": 0, "rumble_gain": 100})
+            for value in ("-1", "101", "1.5", ""):
+                panel.rumble_limit.set(value)
+                panel.test_rumble()
+                self.assertIn("whole number", panel.status.cget("text"))
+                self.assertEqual(link.send.call_count, 1)
+            panel.rumble_limit.set("30")
+            for value in ("-1", "501", "1.5", ""):
+                panel.rumble_gain.set(value)
+                panel.save()
+                self.assertIn("Rumble gain", panel.status.cget("text"))
+                self.assertEqual(link.send.call_count, 1)
+            panel.rumble_gain.set("100")
+            panel.test_rumble()
+            panel.handle_message({"cmd": "test_rumble", "id": 2, "ok": False,
+                                  "error": "PWM failed"})
+            self.assertEqual(panel.status.cget("text"), "PWM failed")
+        finally:
+            panel.reset()
+            panel.destroy()
+
+    def test_rumble_gain_rejects_missing_or_invalid_controller_setting(self):
+        link = Mock(connected=True)
+        link.send.return_value = True
+        panel = DeadzonePanel(self.root, link)
+        try:
+            for index, value in enumerate((None, -1, 501, True), start=1):
+                panel.load()
+                message = {"cmd": "get_deadzones", "id": index, "ok": True,
+                           "deadzones": {"x": 0, "y": 0, "yaw": 0},
+                           "rein_axis": "x", "stirrup_button": "a",
+                           "enabled_inputs": {"reins": True, "stirrup": True},
+                           "rumble_limit": 50}
+                if value is not None:
+                    message["rumble_gain"] = value
+                panel.handle_message(message)
+                self.assertFalse(panel._loaded)
+                self.assertIn("update the firmware" if value is None else "invalid rumble gain",
+                              panel.status.cget("text"))
+        finally:
+            panel.reset()
+            panel.destroy()
+
     def test_deadzone_controls_fit_default_window(self):
         link = Mock(connected=False)
         link.list_ports.return_value = []
@@ -548,8 +702,9 @@ class ControllerChartWidgetTests(unittest.TestCase):
             right = root.winfo_rootx() + root.winfo_width()
             bottom = root.winfo_rooty() + root.winfo_height()
             widgets = (*app.deadzone.sliders.values(), *app.deadzone.canvases.values(),
-                       *app.deadzone.axis_buttons,
-                       app.deadzone.tap_select,
+                       *app.deadzone.axis_buttons, *app.deadzone.input_checks,
+                       app.deadzone.tap_select, app.deadzone.rumble_spin, app.deadzone.gain_spin,
+                       app.deadzone.rumble_test,
                        *app.deadzone.readings.values(), app.deadzone.save_button,
                        app.deadzone.load_button, app.deadzone.status)
             for widget in widgets:

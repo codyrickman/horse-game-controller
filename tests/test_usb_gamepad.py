@@ -16,7 +16,7 @@ from unittest.mock import Mock, call, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "firmware"))
 
-from controller import calibration, comms, hid_report, sensors
+from controller import calibration, comms, force_feedback, hid_report, rumble, sensors
 
 
 def builtin_driver(interface=2, endpoint=3):
@@ -57,6 +57,19 @@ def state(x=32768, y=32768, a=False, b=False, x_button=False, y_button=False, ya
         "x": x, "y": y, "yaw": yaw, "button_a": a, "button_b": b,
         "button_x": x_button, "button_y": y_button,
     }
+
+
+def idle_load_cell():
+    cell = Mock()
+    cell.read.return_value = 0
+    cell.sample = None
+    return cell
+
+
+def idle_pin():
+    pin = Mock()
+    pin.value.return_value = 1
+    return pin
 
 
 class UsbGamepadTests(unittest.TestCase):
@@ -104,7 +117,7 @@ class UsbGamepadTests(unittest.TestCase):
                                  len(hid_report.REPORT_DESCRIPTOR))
                 self.assertEqual(added[2][2], 0x80 | endpoint)
                 self.assertEqual(added[2][3], 3)
-                self.assertEqual(struct.unpack_from("<H", added[2], 4)[0], 7)
+                self.assertEqual(struct.unpack_from("<H", added[2], 4)[0], 8)
                 builtin_endpoints = {
                     desc[2] for desc in descriptors(driver.desc_cfg) if desc[1] == 5
                 }
@@ -135,7 +148,8 @@ class UsbGamepadTests(unittest.TestCase):
             elif tag == 0x94:
                 count = value
             elif tag == 0xA0:
-                collection = (page, usages[-1], value)
+                if collection is None:
+                    collection = (page, usages[-1], value)
                 usages = []
             elif tag == 0x80:
                 inputs.append((page, size, count, logical_min, logical_max, value, usages))
@@ -180,8 +194,8 @@ class UsbGamepadTests(unittest.TestCase):
         self.assertEqual(self.request(0x81, 6, 0x2200, 7), hid_report.REPORT_DESCRIPTOR[:7])
         self.assertEqual(self.request(0x81, 6, 0x2100, 9), hid_report.HID_DESCRIPTOR)
         self.reporter.send(state(100, 200, True))
-        self.assertEqual(self.request(0xA1, 1, 0x0100, 7),
-                         struct.pack("<HHHB", 100, 200, 32768, 1))
+        self.assertEqual(self.request(0xA1, 1, 0x0101, 8),
+                         b"\x01" + struct.pack("<HHHB", 100, 200, 32768, 1))
         self.assertTrue(self.request(0x21, 0x0A, 0x0200))
         self.assertEqual(self.reporter.idle_rate, 0)
         self.assertTrue(self.request(0x21, 0x0A, 0x0200, stage=3))
@@ -193,12 +207,39 @@ class UsbGamepadTests(unittest.TestCase):
             (0x81, 6, 0x2201, 32),
             (0xA1, 1, 0x0200, 5),
             (0x21, 9, 0x0200, 5),
-            (0x21, 0x0A, 0x0201, 0),
+            (0x21, 0x0A, 0x0202, 0),
             (0xA1, 3, 0, 1),
         ):
             with self.subTest(args=args):
                 self.assertFalse(self.request(*args))
         self.assertFalse(self.request(0x81, 6, 0x2200, 32, index=0))
+
+    def test_feature_allocation_is_applied_only_after_successful_ack(self):
+        create = force_feedback.CREATE_EFFECT
+        value = 0x0300 | create
+        request = bytes((create, 1))
+        buffer = self.request(0x21, 9, value, len(request))
+        buffer[:] = request
+        self.assertEqual(self.reporter.feedback.effects, {})
+        self.assertTrue(self.request(0x21, 9, value, len(request), stage=2))
+        self.assertEqual(self.reporter.feedback.effects, {})
+        self.assertTrue(self.request(0x21, 9, value, len(request), stage=3))
+        self.assertEqual(self.request(0xA1, 1, 0x030A, 5), b"\x0a\x01\x01\x0f\x00")
+        self.assertEqual(self.request(0xA1, 1, 0x030B, 5), b"\x0b\x10\x00\x10\x01")
+        self.reporter.reset()
+        self.assertEqual(self.reporter.feedback.effects, {})
+
+    def test_rejects_malformed_force_feedback_transfers(self):
+        self.assertFalse(self.request(0x21, 9, 0x0309, 1))
+        self.assertFalse(self.request(0x21, 9, 0x0209, 2))
+        buffer = self.request(0x21, 9, 0x0309, 2)
+        buffer[:] = b"\x08\x01"
+        self.assertFalse(self.request(0x21, 9, 0x0309, 2, stage=3))
+        self.assertEqual(self.reporter.feedback.effects, {})
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.reporter.send(state())
+        self.assertIn("Invalid HID force-feedback report", output.getvalue())
 
     def test_waits_for_configuration_and_retries_unavailable_endpoint(self):
         self.assertFalse(self.reporter.send(state()))
@@ -215,24 +256,24 @@ class UsbGamepadTests(unittest.TestCase):
         self.assertTrue(self.reporter.send(state(100, 200)))
         submitted = self.usb.submit_xfer.call_args.args[1]
         self.assertFalse(self.reporter.send(state(300, 400, True)))
-        self.assertEqual(submitted, struct.pack("<HHHB", 100, 200, 32768, 0))
+        self.assertEqual(submitted, b"\x01" + struct.pack("<HHHB", 100, 200, 32768, 0))
         self.usb.submit_xfer.assert_called_once()
-        self.assertTrue(self.reporter.transfer_complete(self.reporter.endpoint, 0, 7))
+        self.assertTrue(self.reporter.transfer_complete(self.reporter.endpoint, 0, 8))
         self.assertTrue(self.reporter.send(state(300, 400, True)))
         self.assertEqual(self.usb.submit_xfer.call_args.args[1],
-                         struct.pack("<HHHB", 300, 400, 32768, 1))
+                         b"\x01" + struct.pack("<HHHB", 300, 400, 32768, 1))
 
     def test_honors_idle_rate_and_sends_changed_state_without_waiting(self):
         self.open()
         self.reporter.send(state())
-        self.reporter.transfer_complete(self.reporter.endpoint, 0, 7)
+        self.reporter.transfer_complete(self.reporter.endpoint, 0, 8)
         self.assertFalse(self.reporter.send(state()))
         self.request(0x21, 0x0A, 0x0200, stage=3)
         self.clock = 7
         self.assertFalse(self.reporter.send(state()))
         self.clock = 8
         self.assertTrue(self.reporter.send(state()))
-        self.reporter.transfer_complete(self.reporter.endpoint, 0, 7)
+        self.reporter.transfer_complete(self.reporter.endpoint, 0, 8)
         self.assertTrue(self.reporter.send(state(a=True)))
 
     def test_reset_clears_pending_transfer_and_reenumeration_resends_state(self):
@@ -293,14 +334,18 @@ class UsbGamepadTests(unittest.TestCase):
         calibration.apply.return_value = snapshot
         calibration_type = Mock()
         calibration_type.load.return_value = calibration
+        calibration.rumble_limit.return_value = 40
+        calibration.rumble_gain.return_value = 200
         link = Mock()
+        motor = Mock()
         namespace = runpy.run_path(str(ROOT / "firmware/main.py"))
         with (
             patch.object(hid_report, "_reporter", self.reporter),
             patch.dict(namespace["main"].__globals__, {
                 "Sensors": lambda loaded: sensors,
                 "Calibration": calibration_type,
-                "CompanionLink": lambda: link,
+                "CompanionLink": lambda rumble: link,
+                "RumbleMotor": lambda: motor,
                 "time": SimpleNamespace(sleep_ms=Mock(side_effect=StopIteration)),
             }),
             contextlib.redirect_stdout(io.StringIO()),
@@ -308,15 +353,18 @@ class UsbGamepadTests(unittest.TestCase):
         ):
             namespace["main"]()
         self.assertEqual(self.usb.submit_xfer.call_args.args[1],
-                         struct.pack("<HHHB", 100, 200, 32768, 1))
+                         b"\x01" + struct.pack("<HHHB", 100, 200, 32768, 1))
         link.poll.assert_called_once_with(snapshot, snapshot, calibration, sensors)
+        motor.update.assert_called_once_with(0, 40, 200)
+        motor.stop.assert_called_once_with()
 
     def test_sensor_reads_each_load_cell(self):
         positive, negative, stirrup = Mock(), Mock(), Mock()
         positive.read.return_value = 1234
         negative.read.return_value = 1000
         stirrup.read.return_value = 0
-        hx711_type = Mock(side_effect=(positive, negative, stirrup))
+        stirrup_right = idle_load_cell()
+        hx711_type = Mock(side_effect=(positive, negative, stirrup, stirrup_right))
         with (
             patch.object(sensors, "ADC", Mock()),
             patch.object(sensors, "HX711", hx711_type),
@@ -327,14 +375,157 @@ class UsbGamepadTests(unittest.TestCase):
             call(2, 3, sensors.config.HX711_FULL_SCALE_COUNTS, sensors.config.HX711_DIRECTION),
             call(4, 5, sensors.config.HX711_2_FULL_SCALE_COUNTS, sensors.config.HX711_2_DIRECTION),
             call(6, 7, sensors.config.HX711_3_FULL_SCALE_COUNTS, sensors.config.HX711_3_DIRECTION),
+            call(8, 9, sensors.config.HX711_4_FULL_SCALE_COUNTS, sensors.config.HX711_4_DIRECTION),
         ])
         self.assertEqual((positive.read.call_count, negative.read.call_count, stirrup.read.call_count),
                          (3, 3, 3))
+        self.assertEqual(stirrup_right.read.call_count, 3)
         self.assertEqual(
             [struct.unpack("<HHHB", hid_report.pack_report(sample)) for sample in snapshots],
             [(33002, 32768, 32768, 0), (33002, 32768, 32768, 0),
              (33002, 32768, 32768, 0)],
         )
+
+    def test_stirrups_sum_for_y_and_button_taps(self):
+        rein_right, rein_left, stirrup_left, stirrup_right = (Mock() for _ in range(4))
+        for cell in (rein_right, rein_left, stirrup_left, stirrup_right):
+            cell.read.return_value = 0
+            cell.sample = 0
+        with (
+            patch.object(sensors, "ADC", Mock()),
+            patch.object(sensors, "HX711", Mock(
+                side_effect=(rein_right, rein_left, stirrup_left, stirrup_right)
+            )),
+        ):
+            device = sensors.Sensors()
+            device.read()
+            stirrup_left.read.return_value = stirrup_right.read.return_value = 2000
+            self.clock += 1000
+            self.assertEqual(device.read()["y"], 30282)
+            stirrup_left.read.return_value = 0
+            self.clock += 100
+            self.assertFalse(device.read()["button_a"])
+            stirrup_right.read.return_value = 0
+            self.assertTrue(device.read()["button_a"])
+            self.clock += 100
+            device.read()
+            self.clock += 20
+            stirrup_right.read.return_value = 5000
+            device.read()
+            stirrup_right.read.return_value = 0
+            self.assertTrue(device.read()["button_a"])
+
+    def test_stirrup_timeout_cancels_tap_but_other_sensor_still_works(self):
+        rein_right, rein_left, stirrup_left, stirrup_right = (Mock() for _ in range(4))
+        for cell in (rein_right, rein_left, stirrup_left, stirrup_right):
+            cell.read.return_value = 0
+            cell.sample = 0
+        with (
+            patch.object(sensors, "ADC", Mock()),
+            patch.object(sensors, "HX711", Mock(
+                side_effect=(rein_right, rein_left, stirrup_left, stirrup_right)
+            )),
+        ):
+            device = sensors.Sensors()
+            device.read()
+            stirrup_right.read.return_value = 5000
+            device.read()
+            stirrup_right.sample = None
+            stirrup_right.read.return_value = 0
+            self.assertFalse(device.read()["button_a"])
+            device.read()
+            stirrup_left.read.return_value = 5000
+            device.read()
+            stirrup_left.read.return_value = 0
+            self.assertTrue(device.read()["button_a"])
+
+    def test_disabling_stirrups_ignores_right_stirrup(self):
+        stored = calibration.Calibration()
+        stored.data["enabled_inputs"] = {"reins": True, "stirrup": False}
+        rein_right, rein_left, stirrup_left, stirrup_right = (Mock() for _ in range(4))
+        for cell in (rein_right, rein_left, stirrup_left, stirrup_right):
+            cell.read.return_value = 0
+            cell.sample = 0
+        stirrup_right.read.return_value = 32768
+        with (
+            patch.object(sensors, "ADC", Mock()),
+            patch.object(sensors, "HX711", Mock(
+                side_effect=(rein_right, rein_left, stirrup_left, stirrup_right)
+            )),
+        ):
+            device = sensors.Sensors(stored)
+            self.clock += 1000
+            snapshot = device.read()
+            self.assertEqual(snapshot["y"], 32768)
+            self.assertFalse(snapshot["button_a"])
+            self.assertEqual(stirrup_right.read.call_count, 1)
+
+    def test_calibrated_stirrup_thresholds_control_button_detection(self):
+        stored = calibration.Calibration({"stirrup_thresholds": {"press": 10000, "release": 5000}})
+        rein_right, rein_left, stirrup_left, stirrup_right = (Mock() for _ in range(4))
+        for cell in (rein_right, rein_left, stirrup_left, stirrup_right):
+            cell.read.return_value = 0
+            cell.sample = 0
+        with (
+            patch.object(sensors, "ADC", Mock()),
+            patch.object(sensors, "HX711", Mock(
+                side_effect=(rein_right, rein_left, stirrup_left, stirrup_right)
+            )),
+        ):
+            device = sensors.Sensors(stored)
+            device.read()
+            stirrup_left.read.return_value = 6000
+            device.read()
+            stirrup_left.read.return_value = 0
+            self.assertFalse(device.read()["button_a"])
+            stirrup_left.read.return_value = stirrup_right.read.return_value = 5000
+            device.read()
+            stirrup_left.read.return_value = 0
+            self.assertTrue(device.read()["button_a"])
+
+    def test_stirrup_recording_samples_both_and_fails_on_disconnect(self):
+        rein_right, rein_left, stirrup_left, stirrup_right = (Mock() for _ in range(4))
+        for cell in (rein_right, rein_left, stirrup_left, stirrup_right):
+            cell.read.return_value = 0
+            cell.sample = 0
+        with (
+            patch.object(sensors, "ADC", Mock()),
+            patch.object(sensors, "HX711", Mock(
+                side_effect=(rein_right, rein_left, stirrup_left, stirrup_right)
+            )),
+        ):
+            device = sensors.Sensors()
+            device.start_stirrup_capture()
+            stirrup_left.sample, stirrup_right.sample = 100, -200
+            device.read()
+            self.clock += 50
+            stirrup_left.sample, stirrup_right.sample = 300, -400
+            device.read()
+            self.assertEqual(device.finish_stirrup_capture(), [[100, -200], [300, -400]])
+            device.start_stirrup_capture()
+            stirrup_right.sample = None
+            device.read()
+            with self.assertRaisesRegex(ValueError, "connected"):
+                device.finish_stirrup_capture()
+            stirrup_right.sample = 0
+            device.start_stirrup_capture()
+            self.clock += 30001
+            with self.assertRaisesRegex(ValueError, "30 seconds"):
+                device.finish_stirrup_capture()
+
+    def test_saved_stirrup_calibration_initializes_each_sensor_independently(self):
+        stored = calibration.Calibration({
+            "stirrups": {
+                "left": {"zero": 500, "medium": -500},
+                "right": {"zero": -100, "medium": 400},
+            },
+        })
+        hx711 = Mock(side_effect=(idle_load_cell(), idle_load_cell(),
+                                  idle_load_cell(), idle_load_cell()))
+        with patch.object(sensors, "ADC", Mock()), patch.object(sensors, "HX711", hx711):
+            sensors.Sensors(stored)
+        self.assertEqual(hx711.call_args_list[2], call(6, 7, 2000, -1, 500))
+        self.assertEqual(hx711.call_args_list[3], call(8, 9, 1000, 1, -100))
 
     def test_load_cells_sum_around_center_and_only_final_axis_is_clipped(self):
         rp2 = ModuleType("rp2")
@@ -346,7 +537,7 @@ class UsbGamepadTests(unittest.TestCase):
         with (
             patch.dict(sys.modules, {"rp2": rp2}),
             patch.object(sensors, "ADC", Mock()),
-            patch.object(sensors, "HX711", Mock(side_effect=(positive, negative, stirrup))),
+            patch.object(sensors, "HX711", Mock(side_effect=(positive, negative, stirrup, idle_load_cell()))),
         ):
             sensor = sensors.Sensors()
             snapshots = [sensor.read() for _ in range(9)]
@@ -370,7 +561,7 @@ class UsbGamepadTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as directory,
             patch.dict(sys.modules, {"rp2": rp2}),
             patch.object(sensors, "ADC", Mock()),
-            patch.object(sensors, "HX711", Mock(side_effect=(right, left, stirrup))),
+            patch.object(sensors, "HX711", Mock(side_effect=(right, left, stirrup, idle_load_cell()))),
             patch.object(comms.config, "CALIBRATION_FILE", str(Path(directory) / "calibration.json")),
         ):
             device = sensors.Sensors(stored)
@@ -391,11 +582,16 @@ class UsbGamepadTests(unittest.TestCase):
                              (32768, 32768, 38230, 0))
             right.read.return_value, left.read.return_value = 0, 8192
             self.assertEqual(device.read()["yaw"], 24576)
+            stirrup.read.return_value = 32768
+            self.clock += 500
+            before_braking = device.read()["y"]
+            stirrup.read.return_value = 0
             right.read.return_value = left.read.return_value = 8192
             self.clock += 1000
             raw = device.read()
             self.assertEqual((raw["x"], raw["yaw"]), (32768, 32768))
-            self.assertGreater(raw["y"], 32768)
+            self.assertGreater(raw["y"], before_braking)
+            self.assertLessEqual(raw["y"], 32768)
             right.read.return_value = left.read.return_value = 0
             self.assertEqual(device.read()["yaw"], 32768)
             output = io.StringIO()
@@ -410,6 +606,72 @@ class UsbGamepadTests(unittest.TestCase):
             self.assertEqual(calibration.Calibration.load(comms.config.CALIBRATION_FILE).rein_axis(),
                              "x")
 
+    def test_disabled_inputs_do_not_affect_gameplay_but_remain_readable(self):
+        stored = calibration.Calibration()
+        right, left, stirrup = Mock(), Mock(), Mock()
+        right.sample, left.sample, stirrup.sample = 100, 200, 300
+        right.read.return_value, left.read.return_value = 12000, 8000
+        stirrup.read.return_value = 32768
+        with (
+            patch.object(sensors, "ADC", Mock()),
+            patch.object(sensors, "HX711", Mock(side_effect=(right, left, stirrup, idle_load_cell()))),
+        ):
+            device = sensors.Sensors(stored)
+            stored.data["enabled_inputs"] = {"reins": False, "stirrup": True}
+            self.clock += 1000
+            snapshot = device.read()
+            self.assertEqual((snapshot["x"], snapshot["yaw"]), (32768, 32768))
+            self.assertLess(snapshot["y"], 32768)
+            stored.data["enabled_inputs"] = {"reins": True, "stirrup": False}
+            self.clock += 1000
+            snapshot = device.read()
+            self.assertEqual(snapshot["x"], 36768)
+            self.assertGreater(snapshot["y"], 0)
+            self.assertFalse(any(snapshot["button_" + name] for name in "abxy"))
+            stored.data["enabled_inputs"] = {"reins": False, "stirrup": False}
+            held_y = device.read()["y"]
+            self.clock += 1000
+            snapshot = device.read()
+            self.assertEqual((snapshot["x"], snapshot["yaw"], snapshot["y"]),
+                             (32768, 32768, held_y))
+            self.assertEqual(device.rein_readings(), {"left": 200, "right": 100})
+            self.assertEqual(device.stirrup_reading(), 300)
+            self.assertEqual((right.read.call_count, left.read.call_count, stirrup.read.call_count),
+                             (4, 4, 4))
+
+    def test_disabling_stirrup_cancels_taps_and_requires_release_to_rearm(self):
+        stored = calibration.Calibration()
+        right, left, stirrup = Mock(), Mock(), Mock()
+        right.read.return_value = left.read.return_value = stirrup.read.return_value = 0
+        stirrup.sample = 0
+        with (
+            patch.object(sensors, "ADC", Mock()),
+            patch.object(sensors, "HX711", Mock(side_effect=(right, left, stirrup, idle_load_cell()))),
+        ):
+            device = sensors.Sensors(stored)
+            device.read()
+            stirrup.read.return_value = 5000
+            device.read()
+            stored.data["enabled_inputs"] = {"reins": True, "stirrup": False}
+            self.assertFalse(device.read()["button_a"])
+            stored.data["enabled_inputs"]["stirrup"] = True
+            self.assertFalse(device.read()["button_a"])
+            stirrup.read.return_value = 0
+            self.assertFalse(device.read()["button_a"])
+            stirrup.read.return_value = 5000
+            device.read()
+            stirrup.read.return_value = 0
+            self.assertTrue(device.read()["button_a"])
+            stirrup.read.return_value = 5000
+            device.read()
+            stirrup.read.return_value = 0
+            self.assertTrue(device.read()["button_a"])
+            stored.data["enabled_inputs"]["stirrup"] = False
+            self.assertFalse(device.read()["button_a"])
+            stored.data["enabled_inputs"]["stirrup"] = True
+            self.clock += 100
+            self.assertFalse(device.read()["button_a"])
+
     def test_quick_stirrup_release_emits_button_a_but_held_pressure_does_not(self):
         rp2 = ModuleType("rp2")
         rp2.bootsel_button = lambda: 0
@@ -420,7 +682,7 @@ class UsbGamepadTests(unittest.TestCase):
         with (
             patch.dict(sys.modules, {"rp2": rp2}),
             patch.object(sensors, "ADC", Mock()),
-            patch.object(sensors, "HX711", Mock(side_effect=(right, left, stirrup))),
+            patch.object(sensors, "HX711", Mock(side_effect=(right, left, stirrup, idle_load_cell()))),
         ):
             device = sensors.Sensors()
             self.assertFalse(device.read()["button_a"])
@@ -458,7 +720,7 @@ class UsbGamepadTests(unittest.TestCase):
         with (
             patch.dict(sys.modules, {"rp2": rp2}),
             patch.object(sensors, "ADC", Mock()),
-            patch.object(sensors, "HX711", Mock(side_effect=(right, left, stirrup))),
+            patch.object(sensors, "HX711", Mock(side_effect=(right, left, stirrup, idle_load_cell()))),
         ):
             device = sensors.Sensors()
             device.read()
@@ -498,7 +760,7 @@ class UsbGamepadTests(unittest.TestCase):
                 stirrup.sample = 0
                 with (
                     patch.object(sensors, "ADC", Mock()),
-                    patch.object(sensors, "HX711", Mock(side_effect=(right, left, stirrup))),
+                    patch.object(sensors, "HX711", Mock(side_effect=(right, left, stirrup, idle_load_cell()))),
                 ):
                     device = sensors.Sensors(stored)
                     device.read()
@@ -523,7 +785,7 @@ class UsbGamepadTests(unittest.TestCase):
         with (
             patch.dict(sys.modules, {"rp2": rp2}),
             patch.object(sensors, "ADC", Mock()),
-            patch.object(sensors, "HX711", Mock(side_effect=(right, left, stirrup))),
+            patch.object(sensors, "HX711", Mock(side_effect=(right, left, stirrup, idle_load_cell()))),
         ):
             device = sensors.Sensors()
             device.read()
@@ -547,7 +809,7 @@ class UsbGamepadTests(unittest.TestCase):
         with (
             patch.dict(sys.modules, {"rp2": rp2}),
             patch.object(sensors, "ADC", Mock()),
-            patch.object(sensors, "HX711", Mock(side_effect=(right, left, stirrup))),
+            patch.object(sensors, "HX711", Mock(side_effect=(right, left, stirrup, idle_load_cell()))),
             patch.object(sensors.config, "Y_AXIS_RATE_PER_SECOND", 32768),
         ):
             device = sensors.Sensors()
@@ -571,10 +833,12 @@ class UsbGamepadTests(unittest.TestCase):
             self.assertEqual(device.read()["y"], 16384)
             left.read.return_value = 18022
             self.clock += 5000
-            self.assertEqual(device.read()["y"], 65535)
-        self.assertEqual(right.read.call_count, 8)
-        self.assertEqual(left.read.call_count, 8)
-        self.assertEqual(stirrup.read.call_count, 8)
+            self.assertEqual(device.read()["y"], 32768)
+            self.clock += 5000
+            self.assertEqual(device.read()["y"], 32768)
+        self.assertEqual(right.read.call_count, 9)
+        self.assertEqual(left.read.call_count, 9)
+        self.assertEqual(stirrup.read.call_count, 9)
 
     def test_accumulation_uses_elapsed_time_not_number_of_reads(self):
         rp2 = ModuleType("rp2")
@@ -584,7 +848,7 @@ class UsbGamepadTests(unittest.TestCase):
             right, left, stirrup = Mock(), Mock(), Mock()
             right.read.return_value = left.read.return_value = 0
             stirrup.read.return_value = 32768
-            with patch.object(sensors, "HX711", Mock(side_effect=(right, left, stirrup))):
+            with patch.object(sensors, "HX711", Mock(side_effect=(right, left, stirrup, idle_load_cell()))):
                 return sensors.Sensors()
 
         with (
@@ -603,6 +867,26 @@ class UsbGamepadTests(unittest.TestCase):
         self.assertEqual(once, 16768)
         self.assertEqual(ten_times, once)
 
+    def test_both_reins_stop_at_neutral_while_stirrups_remain_usable(self):
+        right, left, stirrup = Mock(), Mock(), Mock()
+        right.read.return_value = left.read.return_value = 18022
+        stirrup.read.return_value = 8192
+        with (
+            patch.object(sensors, "ADC", Mock()),
+            patch.object(sensors, "HX711", Mock(
+                side_effect=(right, left, stirrup, idle_load_cell())
+            )),
+        ):
+            device = sensors.Sensors()
+            self.clock += 10000
+            self.assertEqual(device.read()["y"], 32768)
+            stirrup.read.return_value = 32768
+            self.clock += 1000
+            self.assertLess(device.read()["y"], 32768)
+            stirrup.read.return_value = 0
+            self.clock += 10000
+            self.assertEqual(device.read()["y"], 32768)
+
     def test_inverted_y_reaches_companion_and_hid(self):
         rp2 = ModuleType("rp2")
         rp2.bootsel_button = lambda: 0
@@ -612,7 +896,7 @@ class UsbGamepadTests(unittest.TestCase):
         with (
             patch.dict(sys.modules, {"rp2": rp2}),
             patch.object(sensors, "ADC", Mock()),
-            patch.object(sensors, "HX711", Mock(side_effect=(right, left, stirrup))),
+            patch.object(sensors, "HX711", Mock(side_effect=(right, left, stirrup, idle_load_cell()))),
             patch.object(sensors.config, "Y_AXIS_RATE_PER_SECOND", 32768),
         ):
             device = sensors.Sensors()
@@ -628,6 +912,179 @@ class UsbGamepadTests(unittest.TestCase):
             snapshot = sensors.Sensors().read()
         self.assertTrue(all(not snapshot["button_" + name] for name in ("a", "b", "x", "y")))
         self.assertEqual(hid_report.pack_report(snapshot), bytes(7))
+
+
+class RumbleMotorTests(unittest.TestCase):
+    def test_test_pulse_starts_off_uses_requested_level_and_stops(self):
+        pwm = Mock()
+        pin = Mock()
+        pin.OUT = 1
+        clock = [0]
+        with (
+            patch.object(rumble, "Pin", pin),
+            patch.object(rumble, "PWM", Mock(return_value=pwm)),
+            patch.object(rumble.time, "ticks_ms", lambda: clock[0], create=True),
+            patch.object(rumble.time, "ticks_diff", lambda a, b: a - b, create=True),
+        ):
+            motor = rumble.RumbleMotor()
+            pin.assert_called_once_with(10, pin.OUT, value=0)
+            pwm.duty_u16.assert_called_once_with(0)
+            motor.test(50)
+            pwm.duty_u16.assert_called_with(32767)
+            clock[0] = 499
+            motor.update()
+            pwm.duty_u16.assert_called_with(32767)
+            clock[0] = 500
+            motor.update()
+            pwm.duty_u16.assert_called_with(0)
+            motor.test(100)
+            pwm.duty_u16.assert_called_with(65535)
+            motor.test(0)
+            pwm.duty_u16.assert_called_with(0)
+            for value in (None, True, -1, 101):
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    motor.test(value)
+
+    def test_game_limit_and_continuous_ten_second_safety_timeout(self):
+        pwm = Mock()
+        pin = Mock()
+        pin.OUT = 1
+        clock = [0]
+        with (
+            patch.object(rumble, "Pin", pin),
+            patch.object(rumble, "PWM", Mock(return_value=pwm)),
+            patch.object(rumble.time, "ticks_ms", lambda: clock[0], create=True),
+            patch.object(rumble.time, "ticks_diff", lambda a, b: a - b, create=True),
+        ):
+            motor = rumble.RumbleMotor()
+            motor.update(65535, 40)
+            pwm.duty_u16.assert_called_with(26214)
+            clock[0] = 9999
+            motor.update(65535, 40)
+            pwm.duty_u16.assert_called_with(26214)
+            clock[0] = 10000
+            motor.update(65535, 40)
+            pwm.duty_u16.assert_called_with(0)
+            clock[0] = 10001
+            motor.update(65535, 40)
+            pwm.duty_u16.assert_called_with(0)
+            motor.update(0, 40)
+            motor.update(65535, 40)
+            pwm.duty_u16.assert_called_with(26214)
+            motor.update(65535, 0)
+            pwm.duty_u16.assert_called_with(0)
+
+    def test_gain_boosts_game_feedback_but_never_exceeds_limit(self):
+        pwm = Mock()
+        pin = Mock()
+        pin.OUT = 1
+        with (
+            patch.object(rumble, "Pin", pin),
+            patch.object(rumble, "PWM", Mock(return_value=pwm)),
+            patch.object(rumble.time, "ticks_ms", return_value=0, create=True),
+            patch.object(rumble.time, "ticks_diff", lambda a, b: a - b, create=True),
+        ):
+            motor = rumble.RumbleMotor()
+            motor.update(13107, 60, 200)
+            pwm.duty_u16.assert_called_with(26214)
+            motor.update(32768, 60, 500)
+            pwm.duty_u16.assert_called_with(39321)
+            motor.update(65535, 100, 500)
+            pwm.duty_u16.assert_called_with(65535)
+            motor.update(65535, 60, 0)
+            pwm.duty_u16.assert_called_with(0)
+            motor.update(0, 60, 500)
+            pwm.duty_u16.assert_called_with(0)
+            motor.update(65535, 0, 500)
+            pwm.duty_u16.assert_called_with(0)
+
+    def test_test_command_validates_and_reports_driver_errors(self):
+        motor = Mock()
+        link = comms.CompanionLink.__new__(comms.CompanionLink)
+        link.rumble = motor
+        stored = calibration.Calibration()
+
+        def command(level):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                link._handle(json.dumps({"cmd": "test_rumble", "id": 1,
+                                        "data": {"level": level}}), stored, Mock())
+            return json.loads(output.getvalue())
+
+        self.assertTrue(command(75)["ok"])
+        motor.test.assert_called_once_with(75)
+        self.assertFalse(command(101)["ok"])
+        motor.test.side_effect = OSError("PWM failed")
+        self.assertIn("PWM failed", command(50)["error"])
+
+
+class ForceFeedbackTests(unittest.TestCase):
+    def test_allocation_playback_gain_expiry_stop_and_reset(self):
+        clock = [100]
+        with (
+            patch.object(force_feedback.time, "ticks_ms", lambda: clock[0], create=True),
+            patch.object(force_feedback.time, "ticks_diff", lambda a, b: a - b, create=True),
+        ):
+            feedback = force_feedback.ForceFeedback()
+            feedback.receive(b"\x09\x01")
+            self.assertEqual(feedback.feature(10), b"\x0a\x01\x01\x0f\x00")
+            feedback.receive(struct.pack("<BBBHBBHBHH", 2, 1, 1, 200, 255, 0, 0, 0, 0, 50))
+            feedback.receive(struct.pack("<BBhhHH", 3, 1, 32767, 0, 0, 50))
+            feedback.receive(b"\x07\x01")
+            feedback.receive(b"\x08\x80")
+            feedback.receive(b"\x05\x01\x01\x01")
+            self.assertEqual(feedback.intensity(), 0)
+            clock[0] = 150
+            self.assertEqual(feedback.intensity(), 32895)
+            clock[0] = 349
+            self.assertEqual(feedback.intensity(), 32895)
+            clock[0] = 350
+            self.assertEqual(feedback.intensity(), 0)
+            feedback.receive(b"\x05\x01\x01\x01")
+            feedback.receive(b"\x05\x01\x03\x00")
+            self.assertEqual(feedback.intensity(), 0)
+            feedback.receive(b"\x06\x01")
+            self.assertEqual(feedback.effects, {})
+            feedback.receive(b"\x07\x04")
+            self.assertFalse(feedback.enabled)
+
+    def test_pool_exhaustion_and_effect_free(self):
+        feedback = force_feedback.ForceFeedback()
+        for index in range(1, 17):
+            feedback.receive(b"\x09\x01")
+            self.assertEqual(feedback.load_index, index)
+            self.assertEqual(feedback.load_status, 1)
+        feedback.receive(b"\x09\x01")
+        self.assertEqual(feedback.load_status, 2)
+        feedback.receive(b"\x06\x03")
+        feedback.receive(b"\x09\x01")
+        self.assertEqual(feedback.load_index, 3)
+
+
+class ReinCurveTests(unittest.TestCase):
+    def test_curve_matches_captured_points_and_clamps_outside_range(self):
+        for medium in (250, 500, 750):
+            with self.subTest(medium=medium):
+                curve = sensors.ReinCurve(medium, 1000)
+                self.assertEqual(curve.apply(-100), 0)
+                self.assertEqual(curve.apply(0), 0)
+                self.assertEqual(curve.apply(medium), 16384)
+                self.assertEqual(curve.apply(1000), 32768)
+                self.assertEqual(curve.apply(2000), 32768)
+                outputs = [curve.apply(value) for value in range(0, 1001, 10)]
+                self.assertEqual(outputs, sorted(outputs))
+        self.assertGreater(sensors.ReinCurve(250, 1000).apply(100), 3277)
+        self.assertLess(sensors.ReinCurve(750, 1000).apply(250), 8192)
+        self.assertEqual(sensors.ReinCurve(500, 1000).apply(250), 8192)
+
+    def test_extreme_calibration_points_remain_finite_and_monotonic(self):
+        for medium in (1, 16777214):
+            curve = sensors.ReinCurve(medium, 16777215)
+            self.assertEqual(curve.apply(medium), 16384)
+            outputs = [curve.apply(value) for value in (
+                0, 1, 100, 8388607, 16777115, 16777214, 16777215
+            )]
+            self.assertEqual(outputs, sorted(outputs))
 
 
 class HX711Tests(unittest.TestCase):
@@ -671,6 +1128,16 @@ class HX711Tests(unittest.TestCase):
         ] + [call(0)])
         self.assertEqual(sensors.disable_irq.call_count, 4)
         self.assertEqual(sensors.enable_irq.call_args_list, [call(42)] * 4)
+
+    def test_three_point_rein_calibration_applies_curve_and_polarity(self):
+        sensors.Pin.side_effect = (self.dt, self.sck)
+        self.reader = sensors.Sensors._make_load_cell(
+            2, 3, 1000, 1, {"zero": 500, "medium": 250, "max": -500}
+        )
+        self.assertEqual(self.sample(500), 0)
+        self.assertEqual(self.sample(250), 16384)
+        self.assertEqual(self.sample(-500), 32768)
+        self.assertEqual(self.sample(-1000), 32768)
 
     def test_reverse_direction(self):
         sensors.Pin.side_effect = (self.dt, self.sck)
@@ -719,7 +1186,7 @@ class HX711Tests(unittest.TestCase):
         second_dt, second_sck, third_dt, third_sck = Mock(), Mock(), Mock(), Mock()
         third_dt.value.return_value = 1
         sensors.Pin.side_effect = (self.dt, self.sck, second_dt, second_sck,
-                                   third_dt, third_sck)
+                                   third_dt, third_sck, idle_pin(), Mock())
         rp2 = ModuleType("rp2")
         rp2.bootsel_button = lambda: 0
         adc = Mock()
@@ -762,7 +1229,7 @@ class HX711Tests(unittest.TestCase):
         second_dt, second_sck, third_dt, third_sck = Mock(), Mock(), Mock(), Mock()
         third_dt.value.return_value = 1
         sensors.Pin.side_effect = (self.dt, self.sck, second_dt, second_sck,
-                                   third_dt, third_sck)
+                                   third_dt, third_sck, idle_pin(), Mock())
         rp2 = ModuleType("rp2")
         rp2.bootsel_button = lambda: 0
         adc = Mock()
@@ -796,7 +1263,7 @@ class HX711Tests(unittest.TestCase):
         second_dt, second_sck, third_dt, third_sck = Mock(), Mock(), Mock(), Mock()
         self.dt.value.return_value = second_dt.value.return_value = 1
         sensors.Pin.side_effect = (self.dt, self.sck, second_dt, second_sck,
-                                   third_dt, third_sck)
+                                   third_dt, third_sck, idle_pin(), Mock())
         rp2 = ModuleType("rp2")
         rp2.bootsel_button = lambda: 0
 
@@ -812,6 +1279,8 @@ class HX711Tests(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()),
         ):
             device = sensors.Sensors(stored)
+            self.assertIsNone(device._hx711_4._zero)
+            self.assertEqual(device._hx711_4._direction, sensors.config.HX711_4_DIRECTION)
             queue(500)
             self.assertEqual(device.read()["y"], 32768)
             self.assertEqual(device.stirrup_reading(), 500)
@@ -827,7 +1296,7 @@ class HX711Tests(unittest.TestCase):
         second_dt, second_sck, third_dt, third_sck = Mock(), Mock(), Mock(), Mock()
         self.dt.value.return_value = second_dt.value.return_value = 1
         sensors.Pin.side_effect = (self.dt, self.sck, second_dt, second_sck,
-                                   third_dt, third_sck)
+                                   third_dt, third_sck, idle_pin(), Mock())
         rp2 = ModuleType("rp2")
         rp2.bootsel_button = lambda: 0
         bits = 1000
@@ -878,6 +1347,13 @@ class ReinProtocolTests(unittest.TestCase):
         self.assertIn("Stirrup button", result["error"])
         self.assertEqual(self.calibration.stirrup_button(), "a")
 
+    def test_advanced_calibration_rejects_invalid_stirrup_thresholds(self):
+        result = self.command({"cmd": "set_calibration", "data": {
+            "stirrup_thresholds": {"press": 5, "release": 5},
+        }})
+        self.assertFalse(result["ok"])
+        self.assertIsNone(self.calibration.stirrup_thresholds())
+
     def test_capture_requires_both_sensors_and_returns_tagged_raw_readings(self):
         self.sensors.rein_readings.return_value = None
         result = self.command({"cmd": "capture_reins", "id": 3})
@@ -924,6 +1400,37 @@ class ReinProtocolTests(unittest.TestCase):
                 self.assertEqual(self.calibration.stirrup_calibration(),
                                  {"zero": 500, "medium": -500})
 
+    def test_both_stirrups_and_thresholds_are_saved_atomically(self):
+        data = {
+            "left": {"zero": 500, "medium": -500},
+            "right": {"zero": -100, "medium": 900},
+            "thresholds": {"press": 16000, "release": 8000},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "calibration.json")
+            with patch.object(comms.config, "CALIBRATION_FILE", path):
+                self.assertTrue(self.command({"cmd": "save_stirrups", "data": data})["ok"])
+                loaded = calibration.Calibration.load(path)
+                self.assertEqual(loaded.stirrup_calibration(), data["left"])
+                self.assertEqual(loaded.stirrup_calibration("right"), data["right"])
+                self.assertEqual(loaded.stirrup_thresholds(), data["thresholds"])
+                invalid = dict(data, thresholds={"press": 100, "release": 100})
+                self.assertFalse(self.command({"cmd": "save_stirrups", "data": invalid})["ok"])
+                self.assertEqual(calibration.Calibration.load(path).data, loaded.data)
+                self.assertEqual(self.calibration.data, loaded.data)
+
+    def test_stirrup_recording_protocol_reports_samples_and_errors(self):
+        self.sensors.stirrup_readings.return_value = {"left": -10, "right": 20}
+        self.assertEqual(self.command({"cmd": "capture_stirrups", "id": 1})["readings"],
+                         {"left": -10, "right": 20})
+        self.assertTrue(self.command({"cmd": "start_stirrup_capture", "id": 2})["ok"])
+        self.sensors.finish_stirrup_capture.return_value = [[-10, 20], [30, 40]]
+        self.assertEqual(self.command({"cmd": "finish_stirrup_capture", "id": 3})["samples"],
+                         [[-10, 20], [30, 40]])
+        self.sensors.finish_stirrup_capture.side_effect = ValueError("not recording")
+        self.assertEqual(self.command({"cmd": "finish_stirrup_capture", "id": 4})["error"],
+                         "not recording")
+
     def test_save_validates_persists_and_preserves_existing_calibration(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "calibration.json")
@@ -946,6 +1453,22 @@ class ReinProtocolTests(unittest.TestCase):
                 result = self.command({"cmd": "save_reins", "id": 7, "data": replacement})
                 self.assertTrue(result["ok"])
                 self.assertEqual(calibration.Calibration.load(path).rein_calibration(), replacement)
+
+    def test_three_point_rein_calibration_persists_and_rejects_bad_maximum(self):
+        values = {
+            "left": {"zero": 100, "medium": -100, "max": -500},
+            "right": {"zero": -100, "medium": 100, "max": 500},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "calibration.json")
+            with patch.object(comms.config, "CALIBRATION_FILE", path):
+                self.assertTrue(self.command({"cmd": "save_reins", "data": values})["ok"])
+                self.assertEqual(calibration.Calibration.load(path).rein_calibration(), values)
+                for maximum in (-100, 100, 300, True, 8388608):
+                    with self.subTest(maximum=maximum):
+                        invalid = dict(values, left=dict(values["left"], max=maximum))
+                        self.assertFalse(self.command({"cmd": "save_reins", "data": invalid})["ok"])
+                self.assertEqual(calibration.Calibration.load(path).rein_calibration(), values)
 
     def test_rejects_missing_noninteger_and_out_of_range_readings(self):
         for value in (None, True, 1.5, 8388608, -8388609):
@@ -987,6 +1510,86 @@ class ReinProtocolTests(unittest.TestCase):
 
 
 class DeadzoneTests(unittest.TestCase):
+    def test_rumble_gain_defaults_persists_and_validates_protocol(self):
+        stored = calibration.Calibration()
+        link = comms.CompanionLink.__new__(comms.CompanionLink)
+
+        def command(message):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                link._handle(json.dumps(message), stored, Mock())
+            return json.loads(output.getvalue())
+
+        self.assertEqual(stored.rumble_gain(), 100)
+        self.assertEqual(command({"cmd": "get_deadzones", "id": 1})["rumble_gain"], 100)
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "calibration.json")
+            with patch.object(comms.config, "CALIBRATION_FILE", path):
+                result = command({"cmd": "save_deadzones", "id": 2,
+                                  "data": {"x": 0, "y": 0, "rumble_gain": 500}})
+                self.assertTrue(result["ok"])
+                self.assertEqual(calibration.Calibration.load(path).rumble_gain(), 500)
+                self.assertEqual(command({"cmd": "get_deadzones", "id": 3})["rumble_gain"], 500)
+                for bad in (True, -1, 501, "200", None):
+                    with self.subTest(value=bad):
+                        result = command({"cmd": "save_deadzones", "id": 4,
+                                          "data": {"x": 0, "y": 0, "rumble_gain": bad}})
+                        self.assertFalse(result["ok"])
+                        self.assertEqual(calibration.Calibration.load(path).rumble_gain(), 500)
+                        result = command({"cmd": "set_calibration", "data": {"rumble_gain": bad}})
+                        self.assertFalse(result["ok"])
+                self.assertEqual(stored.rumble_gain(), 500)
+
+    def test_rumble_limit_defaults_persists_and_rejects_invalid_values(self):
+        stored = calibration.Calibration()
+        self.assertEqual(stored.rumble_limit(), 0)
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "calibration.json")
+            stored.save_deadzones({"x": 0, "y": 0, "rumble_limit": 60}, path)
+            self.assertEqual(calibration.Calibration.load(path).rumble_limit(), 60)
+            for value in (True, -1, 101, "50", None):
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    stored.save_deadzones({"x": 0, "y": 0, "rumble_limit": value}, path)
+            self.assertEqual(calibration.Calibration.load(path).rumble_limit(), 60)
+
+    def test_enabled_inputs_protocol_validation_and_persistence(self):
+        stored = calibration.Calibration()
+        link = comms.CompanionLink.__new__(comms.CompanionLink)
+
+        def command(message):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                link._handle(json.dumps(message), stored, Mock())
+            return json.loads(output.getvalue())
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "calibration.json")
+            with patch.object(comms.config, "CALIBRATION_FILE", path):
+                self.assertEqual(command({"cmd": "get_deadzones"})["enabled_inputs"],
+                                 {"reins": True, "stirrup": True})
+                settings = {"reins": False, "stirrup": True}
+                self.assertTrue(command({"cmd": "save_deadzones", "data": {
+                    "x": 0, "y": 0, "enabled_inputs": settings,
+                }})["ok"])
+                self.assertEqual(calibration.Calibration.load(path).enabled_inputs(), settings)
+                self.assertTrue(command({"cmd": "save_deadzones", "data": {"x": 1, "y": 2}})["ok"])
+                self.assertEqual(command({"cmd": "get_deadzones"})["enabled_inputs"], settings)
+                for bad in (None, {}, {"reins": 0, "stirrup": True},
+                            {"reins": True, "stirrup": True, "other": True}):
+                    with self.subTest(value=bad):
+                        self.assertFalse(command({"cmd": "save_deadzones", "data": {
+                            "x": 0, "y": 0, "enabled_inputs": bad,
+                        }})["ok"])
+                        self.assertFalse(command({"cmd": "set_calibration", "data": {
+                            "enabled_inputs": bad,
+                        }})["ok"])
+                with patch.object(calibration.Calibration, "save", side_effect=OSError("disk full")):
+                    self.assertFalse(command({"cmd": "save_deadzones", "data": {
+                        "x": 0, "y": 0, "enabled_inputs": {"reins": True, "stirrup": False},
+                    }})["ok"])
+                self.assertEqual(stored.enabled_inputs(), settings)
+                self.assertEqual(calibration.Calibration.load(path).enabled_inputs(), settings)
+
     def test_deadzone_boundaries_scaling_endpoints_and_independent_axes(self):
         stored = calibration.Calibration({"deadzones": {"x": 10, "y": 0}})
         cases = (
@@ -1128,6 +1731,9 @@ class DeadzoneTests(unittest.TestCase):
                     "deadzones": {"x": 0, "y": 0, "yaw": 0},
                     "rein_axis": "x",
                     "stirrup_button": "a",
+                    "enabled_inputs": {"reins": True, "stirrup": True},
+                    "rumble_limit": 0,
+                    "rumble_gain": 100,
                 })
                 self.assertEqual(command({
                     "cmd": "save_deadzones", "id": 2, "data": {"x": 10, "y": 25},

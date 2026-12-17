@@ -159,9 +159,10 @@ class App:
                         LOGGER.error(self._device_error)
                         self.status.set(self._device_error)
                     elif msg.get("ok") is True and msg.get("cmd") in (
-                        "capture_reins", "save_reins", "capture_stirrup",
-                        "save_stirrup", "reset_controller",
-                        "get_deadzones", "save_deadzones",
+                        "capture_reins", "save_reins", "capture_stirrups",
+                        "start_stirrup_capture", "finish_stirrup_capture",
+                        "save_stirrups", "reset_controller",
+                        "get_deadzones", "save_deadzones", "test_rumble",
                     ):
                         self._device_error = None
                     if msg.get("event") == "sensor_error" and isinstance(msg.get("pin"), int):
