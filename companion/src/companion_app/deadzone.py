@@ -26,6 +26,8 @@ class DeadzonePanel(ttk.Frame):
         self.sliders: dict[str, tk.Scale] = {}
         self.canvases: dict[str, tk.Canvas] = {}
         self.readings: dict[str, ttk.Label] = {}
+        self.movement_rates: dict[str, tk.StringVar] = {}
+        self.rate_spins: dict[str, tk.Spinbox] = {}
 
         ttk.Label(
             self, text="Set the neutral region as a percentage of travel from center. "
@@ -44,11 +46,26 @@ class DeadzonePanel(ttk.Frame):
             group = ttk.LabelFrame(axes, text=axis.upper() + " axis")
             group.grid(row=index // 2, column=index % 2, sticky="nsew", padx=4, pady=4)
             self.values[axis] = tk.IntVar(value=0)
+            slider_row = ttk.Frame(group)
+            slider_row.pack(fill=tk.X, padx=4)
             slider = tk.Scale(
-                group, from_=0, to=99, orient=tk.HORIZONTAL, resolution=1,
+                slider_row, from_=0, to=99, orient=tk.HORIZONTAL, resolution=1,
                 variable=self.values[axis], label="Deadzone (%)",
             )
-            slider.pack(fill=tk.X, padx=4)
+            slider.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            if axis == "y":
+                rate_group = ttk.Frame(slider_row)
+                rate_group.pack(side=tk.RIGHT, padx=4)
+                for name, label in (("acceleration", "Accel (%)"), ("deceleration", "Brake (%)")):
+                    row = ttk.Frame(rate_group)
+                    row.pack(fill=tk.X)
+                    ttk.Label(row, text=label).pack(side=tk.LEFT)
+                    value = tk.StringVar(value="100")
+                    spin = tk.Spinbox(row, from_=1, to=500, width=4, textvariable=value)
+                    spin.pack(side=tk.RIGHT)
+                    self.movement_rates[name] = value
+                    self.rate_spins[name] = spin
+                    value.trace_add("write", lambda *_args: self._changed())
             self.sliders[axis] = slider
             canvas = tk.Canvas(group, width=200, height=28, background="white", highlightthickness=0)
             canvas.pack(fill=tk.X, padx=8)
@@ -63,10 +80,12 @@ class DeadzonePanel(ttk.Frame):
         steering.grid(row=1, column=1, sticky="nsew", padx=4, pady=4)
         self.rein_axis = tk.StringVar(value="x")
         self.axis_buttons = []
+        axis_row = ttk.Frame(steering)
+        axis_row.pack(fill=tk.X, padx=4, pady=4)
         for value, label in (("x", "X"), ("yaw", "Yaw (Rz)")):
-            button = ttk.Radiobutton(steering, text=label, value=value,
+            button = ttk.Radiobutton(axis_row, text=label, value=value,
                                      variable=self.rein_axis)
-            button.pack(anchor=tk.W, padx=8, pady=4)
+            button.pack(side=tk.LEFT, padx=4)
             self.axis_buttons.append(button)
         self.rein_axis.trace_add("write", lambda *_args: self._changed())
         tap_row = ttk.Frame(steering)
@@ -90,6 +109,12 @@ class DeadzonePanel(ttk.Frame):
             check.pack(side=tk.LEFT)
             self.input_checks.append(check)
             variable.trace_add("write", lambda *_args: self._changed())
+        self.gallop_enabled = tk.BooleanVar(value=False)
+        self.gallop_check = ttk.Checkbutton(
+            steering, text="Gallop rumble effect", variable=self.gallop_enabled
+        )
+        self.gallop_check.pack(anchor=tk.W, padx=8, pady=4)
+        self.gallop_enabled.trace_add("write", lambda *_args: self._changed())
 
         buttons = ttk.Frame(self)
         buttons.pack(fill=tk.X, padx=8, pady=6)
@@ -120,10 +145,13 @@ class DeadzonePanel(ttk.Frame):
         enabled = self.link.connected and idle and self._loaded
         for slider in self.sliders.values():
             slider.configure(state=tk.NORMAL if enabled else tk.DISABLED)
+        for spin in self.rate_spins.values():
+            spin.configure(state=tk.NORMAL if enabled else tk.DISABLED)
         for button in self.axis_buttons:
             button.configure(state=tk.NORMAL if enabled else tk.DISABLED)
         for check in self.input_checks:
             check.configure(state=tk.NORMAL if enabled else tk.DISABLED)
+        self.gallop_check.configure(state=tk.NORMAL if enabled else tk.DISABLED)
         self.tap_select.configure(state="readonly" if enabled else tk.DISABLED)
         self.save_button.configure(state=tk.NORMAL if enabled else tk.DISABLED)
         self.rumble_spin.configure(state=tk.NORMAL if enabled else tk.DISABLED)
@@ -192,6 +220,9 @@ class DeadzonePanel(ttk.Frame):
         self.stirrup_button.set("A")
         self.rumble_limit.set("0")
         self.rumble_gain.set("100")
+        self.gallop_enabled.set(False)
+        for value in self.movement_rates.values():
+            value.set("100")
         for value in self.enabled_inputs.values():
             value.set(True)
         self._updating = False
@@ -232,6 +263,15 @@ class DeadzonePanel(ttk.Frame):
             gain = self._rumble_value(gain=True)
             if limit is None or gain is None:
                 return
+            rates = {}
+            for name, variable in self.movement_rates.items():
+                value = variable.get()
+                if not value.isascii() or not value.isdecimal() or not 1 <= int(value) <= 500:
+                    self.status.configure(
+                        text=f"{name.capitalize()} rate must be a whole number from 1 to 500."
+                    )
+                    return
+                rates[name] = int(value)
             data: dict = {
                 axis: value.get() for axis, value in self.values.items()
             }
@@ -242,6 +282,8 @@ class DeadzonePanel(ttk.Frame):
             }
             data["rumble_limit"] = limit
             data["rumble_gain"] = gain
+            data["gallop_enabled"] = self.gallop_enabled.get()
+            data["movement_rates"] = rates
             self._send("save_deadzones", data)
 
     def _rumble_value(self, *, gain: bool = False) -> int | None:
@@ -328,6 +370,24 @@ class DeadzonePanel(ttk.Frame):
             if type(rumble_gain) is not int or not 0 <= rumble_gain <= 500:
                 self._failed("Controller returned an invalid rumble gain.")
                 return
+            gallop_enabled = msg.get("gallop_enabled")
+            if gallop_enabled is None:
+                self._failed("Controller firmware does not support gallop effect; update the firmware.")
+                return
+            if type(gallop_enabled) is not bool:
+                self._failed("Controller returned an invalid gallop effect setting.")
+                return
+            movement_rates = msg.get("movement_rates")
+            if movement_rates is None:
+                self._failed("Controller firmware does not support movement rates; update the firmware.")
+                return
+            if (not isinstance(movement_rates, dict)
+                    or set(movement_rates) != {"acceleration", "deceleration"}
+                    or any(type(movement_rates[name]) is not int
+                           or not 1 <= movement_rates[name] <= 500
+                           for name in ("acceleration", "deceleration"))):
+                self._failed("Controller returned invalid movement rates.")
+                return
             self._updating = True
             for axis in AXES:
                 self.values[axis].set(zones[axis])
@@ -336,6 +396,9 @@ class DeadzonePanel(ttk.Frame):
             self.stirrup_button.set(stirrup_button.upper())
             self.rumble_limit.set(str(rumble_limit))
             self.rumble_gain.set(str(rumble_gain))
+            self.gallop_enabled.set(gallop_enabled)
+            for name, variable in self.movement_rates.items():
+                variable.set(str(movement_rates[name]))
             for name in INPUTS:
                 self.enabled_inputs[name].set(enabled_inputs[name])
             self._updating = False

@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "pyserial>=3.5",
+    "mpremote>=1.29,<1.30",
 ]
 
 [project.scripts]

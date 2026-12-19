@@ -157,8 +157,8 @@ class Sensors:
             )
             self._y_milli = Y_NEUTRAL_MILLI
             self._last_y_at = time.ticks_ms()
-            self._stirrup_armed = False
-            self._stirrup_pressed_at = None
+            self._stirrup_armed = [False, False]
+            self._stirrup_pressed_at = [None, None]
             self._tap_active = False
             self._tap_changed_at = None
             self._tap_button = "a"
@@ -245,14 +245,14 @@ class Sensors:
             print(json.dumps({"event": "stirrup_sample", "id": capture["stream_id"],
                               "error": capture["error"]}))
 
-    def _stirrup_button(self, force, now, enabled):
+    def _stirrup_button(self, forces, now, enabled):
         ready = (self._hx711_3.sample is not None, self._hx711_4.sample is not None)
         lost_sensor = any(was and not is_ready
                           for was, is_ready in zip(self._stirrup_ready, ready))
         self._stirrup_ready = ready
         if not enabled or not any(ready) or lost_sensor:
-            self._stirrup_armed = False
-            self._stirrup_pressed_at = None
+            self._stirrup_armed = [False, False]
+            self._stirrup_pressed_at = [None, None]
             self._tap_active = False
             self._tap_changed_at = None
             self._pending_stirrup_taps = 0
@@ -260,18 +260,34 @@ class Sensors:
 
         thresholds = (self._calibration.stirrup_thresholds()
                       if self._calibration is not None else None)
-        release_threshold = thresholds["release"] if thresholds else config.STIRRUP_TAP_RELEASE_THRESHOLD
-        press_threshold = thresholds["press"] if thresholds else config.STIRRUP_TAP_PRESS_THRESHOLD
-        if force <= release_threshold:
-            if self._stirrup_pressed_at is not None:
-                duration = time.ticks_diff(now, self._stirrup_pressed_at)
-                if 0 <= duration <= config.STIRRUP_TAP_MAX_MS:
-                    self._pending_stirrup_taps += 1
-                self._stirrup_pressed_at = None
-            self._stirrup_armed = True
-        elif force >= press_threshold and self._stirrup_armed:
-            self._stirrup_pressed_at = now
-            self._stirrup_armed = False
+        completed = False
+        for index, side in enumerate(("left", "right")):
+            if not ready[index]:
+                self._stirrup_armed[index] = False
+                self._stirrup_pressed_at[index] = None
+                continue
+            if thresholds and "left" in thresholds:
+                press = thresholds[side]["press"]
+                release = thresholds[side]["release"]
+            elif thresholds:
+                # Legacy calibration measured the sum of two simultaneous taps.
+                press = max(1, thresholds["press"] // 2)
+                release = min(press - 1, thresholds["release"] // 2)
+            else:
+                press = config.STIRRUP_TAP_PRESS_THRESHOLD
+                release = config.STIRRUP_TAP_RELEASE_THRESHOLD
+            if forces[index] <= release:
+                if self._stirrup_pressed_at[index] is not None:
+                    duration = time.ticks_diff(now, self._stirrup_pressed_at[index])
+                    if 0 <= duration <= config.STIRRUP_TAP_MAX_MS:
+                        completed = True
+                    self._stirrup_pressed_at[index] = None
+                self._stirrup_armed[index] = True
+            elif forces[index] >= press and self._stirrup_armed[index]:
+                self._stirrup_pressed_at[index] = now
+                self._stirrup_armed[index] = False
+        if completed:
+            self._pending_stirrup_taps += 1
 
         if self._tap_active:
             if time.ticks_diff(now, self._tap_changed_at) >= config.STIRRUP_BUTTON_PRESS_MS:
@@ -297,7 +313,8 @@ class Sensors:
             }
         right = self._hx711.read()
         left = self._hx711_2.read()
-        stirrup = self._hx711_3.read() + self._hx711_4.read()
+        stirrup_forces = (self._hx711_3.read(), self._hx711_4.read())
+        stirrup = sum(stirrup_forces)
         enabled = (self._calibration.enabled_inputs() if self._calibration is not None
                    else {"reins": True, "stirrup": True})
         if not enabled["reins"]:
@@ -309,17 +326,20 @@ class Sensors:
         both_pulled = max(0, min(left, right) - FORCE_THRESHOLD)
         stirrup_force = max(0, min(stirrup, 32768) - FORCE_THRESHOLD)
         stirrup_force = stirrup_force * 32768 // (32768 - FORCE_THRESHOLD)
-        force = stirrup_force - min(both_pulled, 32768)
+        rates = (self._calibration.movement_rates() if self._calibration is not None
+                 else {"acceleration": 100, "deceleration": 100})
+        force = (stirrup_force * rates["acceleration"]
+                 - min(both_pulled, 32768) * rates["deceleration"])
         now = time.ticks_ms()
         self._record_stirrups(now)
         elapsed = max(0, time.ticks_diff(now, self._last_y_at))
         self._last_y_at = now
-        movement = abs(force) * config.Y_AXIS_RATE_PER_SECOND * elapsed // 32768
+        movement = abs(force) * config.Y_AXIS_RATE_PER_SECOND * elapsed // (32768 * 100)
         minimum = min(self._y_milli, Y_NEUTRAL_MILLI) if force < 0 else 0
         self._y_milli = max(
             minimum, min(65535 * 1000, self._y_milli + (movement if force >= 0 else -movement))
         )
-        tap = self._stirrup_button(stirrup, now, enabled["stirrup"])
+        tap = self._stirrup_button(stirrup_forces, now, enabled["stirrup"])
 
         return {
             "x": rein_value if rein_axis == "x" else 32768,

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Horse Controller Companion
+Exec=HorseControllerCompanion
+Icon=horse-controller-companion
+Categories=Utility;
+Terminal=false

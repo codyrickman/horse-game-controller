@@ -110,6 +110,20 @@ run; they are not hardware protection against a firmware stall. Use a hardware
 pull-down on the driver input to keep the motor off during reset or loss of
 Pico power.
 
+The optional **Gallop rumble effect** in **Controls** is off by default. When
+enabled, it produces pulses while the USB gamepad is configured and the
+calibrated Y output is forward of neutral (below 32768). Greater forward
+deflection makes the pulses faster and stronger. Each stirrup tap temporarily
+boosts the effect; the boost decays over time and scales with forward Y.
+Braking reduces the effect, and returning Y to neutral stops it.
+Y holds its last value when pressure is released, so use both reins to brake.
+This effect estimates movement from the controller, not the game's actual
+horse speed. It is mixed with game feedback by taking the stronger signal,
+subject to the same rumble limit; game gain applies only to game feedback.
+Set a nonzero rumble limit and save settings to hear it. The game-feedback
+10-second timeout still applies to game feedback, but the pulsed gallop can
+continue while Y remains forward. Check motor and driver thermal ratings.
+
 Use the companion app's **Calibration** tab to capture neutral, then medium and
 maximum force for each rein separately. Save and restart the controller.
 Each rein's exponential response maps neutral to zero contribution, medium
@@ -148,7 +162,7 @@ with both released, capture a full press of the left and then the right stirrup,
 then record five simultaneous taps, releasing both between taps. The app counts
 the taps and automatically saves and restarts after the fifth. Each sensor's
 zero and polarity are saved alongside the reins; each full press maps to full
-force. The combined tap peaks determine the button thresholds.
+force. Each sensor's tap peaks determine its own button thresholds.
 Without saved calibration for a sensor, its first available sample sets zero;
 leave it unloaded at startup and tune `HX711_3_FULL_SCALE_COUNTS` and
 `HX711_3_DIRECTION` for the left, or `HX711_4_FULL_SCALE_COUNTS` and
@@ -163,21 +177,26 @@ Releasing all controls holds the last value. The opposing forces combine and
 Y is limited to 0..65535. The first 5% of calibrated stirrup force is ignored
 to suppress drift; both-rein braking uses the same threshold. At full stirrup
 force, Y changes at `Y_AXIS_RATE_PER_SECOND` axis units per second (32768 by
-default). Rein force and stirrup force vary the rate, not the absolute Y
-position. There is no longer a Y ADC input on GP27.
+default). The companion's **Controls** tab independently scales acceleration
+and braking from 1% to 500%; both default to 100% for existing configurations.
+For example, 200% braking doubles the rein contribution before it is combined
+with stirrup force. Rein force and stirrup force vary the rate, not the absolute
+Y position. There is no longer a Y ADC input on GP27.
 
-After calibration, the button press threshold is 50% of the average recorded
-combined tap peak, and the release threshold is 25%. Without calibrated
-thresholds, these default to 10% and 5% of full-scale force. Crossing the press
-threshold and returning to the release threshold within 500 ms generates one
-selected button tap on release.
+After calibration, each stirrup's button press threshold is 50% of its average
+recorded tap peak, and its release threshold is 25%. Without calibrated
+thresholds, these default to 10% and 5% of full-scale force. Older combined
+thresholds are divided by two for each stirrup; recalibrate for individual
+sensitivity. Either stirrup crossing its press threshold and returning to its
+release threshold within 500 ms generates a selected button tap on release,
+even while the other stirrup is held. Releases in the same loop generate one tap.
 Holding longer does not tap or repeat; pressure still affects Y as above.
 The different press/release thresholds reduce noise-triggered taps. Default
 thresholds, maximum impulse duration, and button timing can be adjusted in
 `config.py` and require reflashing; saved thresholds override the defaults.
 A sensor timeout cancels an unfinished
-impulse; the remaining combined force must return to the released range before
-another tap. An available stirrup continues to operate if the other times out.
+impulse; each stirrup must return to its released range before another tap.
+An available stirrup continues to operate if the other times out.
 
 Reads do not wait for conversions, so each latest value is reused between
 samples. If an HX711 is not ready for one second, its contribution returns

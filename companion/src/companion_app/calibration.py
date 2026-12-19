@@ -22,10 +22,10 @@ class StirrupTapCalibration:
             half = (abs(delta) // 2) * (1 if delta > 0 else -1)
             self.values[side] = {"zero": zero, "medium": zero + half}
             self.spans.append(half)
-        self.peaks: list[int] = []
+        self.peaks: list[list[int]] = []
         self.armed = False
         self.active = False
-        self.peak = 0
+        self.peak = [0, 0]
 
     def add_sample(self, sample: object) -> int:
         if not isinstance(sample, list) or len(sample) != 2 or any(
@@ -39,7 +39,7 @@ class StirrupTapCalibration:
         ]
         released = all(force <= 1638 for force in forces)
         if self.active:
-            self.peak = max(self.peak, sum(forces))
+            self.peak = [max(peak, force) for peak, force in zip(self.peak, forces)]
             if released:
                 self.peaks.append(self.peak)
                 self.active = False
@@ -49,16 +49,18 @@ class StirrupTapCalibration:
         elif self.armed and all(force >= 3277 for force in forces):
             self.active = True
             self.armed = False
-            self.peak = sum(forces)
+            self.peak = forces
         return len(self.peaks)
 
     def result(self) -> dict:
         if len(self.peaks) != 5:
             raise ValueError("Record five distinct taps, releasing both stirrups between taps.")
-        mean_peak = sum(self.peaks) // 5
-        thresholds = {"press": mean_peak // 2, "release": mean_peak // 4}
-        if not 0 <= thresholds["release"] < thresholds["press"] <= 65536:
-            raise ValueError("Tap readings produce invalid button thresholds.")
+        thresholds = {}
+        for index, side in enumerate(("left", "right")):
+            mean_peak = sum(peak[index] for peak in self.peaks) // 5
+            thresholds[side] = {"press": mean_peak // 2, "release": mean_peak // 4}
+            if not 0 <= thresholds[side]["release"] < thresholds[side]["press"] <= 65536:
+                raise ValueError("Tap readings produce invalid button thresholds.")
         return {**self.values, "thresholds": thresholds}
 
 

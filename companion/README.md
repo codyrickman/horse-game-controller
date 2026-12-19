@@ -95,6 +95,28 @@ UI tick, and routes calibration replies separately. Calibration reads remain
 asynchronous while streaming. Serial/protocol errors appear in the status bar,
 and disconnected devices clear stale values.
 
+## Update firmware
+
+The Pico must already have MicroPython installed and be running the controller
+firmware. Connect it, then select **Firmware** to check public GitHub releases.
+The app compares numeric firmware versions and asks before installing a newer
+release. Older and development firmware may report an unknown version: the app
+cannot determine whether such a controller is older and warns before offering an
+update. No GitHub token is required.
+
+The update replaces the firmware files, including any customized `config.py`.
+Saved `calibration.json` is not overwritten; unsaved calibration or controls
+changes are lost. Keep the controller powered and connected until the update
+finishes. Files are verified after copying, but updates are not atomic.
+Reconnect after the controller restarts and check **Firmware** again to verify
+the reported version. A failed transfer can leave incomplete firmware; close the
+companion and recover with `scripts/flash_dev.py --port <port>` as described in
+the [firmware flashing instructions](../firmware/README.md#flashing).
+
+The download is checked against GitHub's published size and SHA-256 digest.
+This detects mismatches but is not an independent digital signature. GitHub
+rate limits, network errors, or missing releases are reported in the app.
+
 ## Calibrate the reins
 
 Flash the current firmware, connect the controller, and open **Calibration**:
@@ -142,13 +164,17 @@ summed. Holding either decreases Y over time; pulling both
 reins increases it only as far as neutral (32768). Releasing the controls holds Y at its last value, and
 the first 5% of calibrated stirrup force is ignored to limit noise drift.
 For counting, both stirrups must reach 10% of their full-press force together,
-then both return to 5% or less. The button press threshold is 50% of the average recorded combined tap peak,
-and release is 25%. Release within 500 ms to generate a button tap. Longer
-holds do not generate taps;
+then both return to 5% or less. Each stirrup's button press threshold is 50%
+of its average recorded tap peak, and release is 25%. During gameplay, release
+either stirrup within 500 ms to generate a button tap, even while the other
+is held. Longer holds do not generate taps;
 all stirrup pressure continues to affect Y. Choose A, B, X, or Y in the
 **Controls** tab and select **Save Settings**. The labels correspond to HID
 buttons 1, 2, 3, and 4 respectively; actual game mappings depend on the host
 or controller-mapping software. Map the selected button to gallop/sprint.
+After updating firmware and the companion app, recalibrate to set each stirrup's
+tap sensitivity separately. Existing combined thresholds are divided by two
+until recalibration.
 
 The advanced JSON editor is separate from these workflows. Its legacy write
 command changes the in-memory calibration data only; use the wizards to
@@ -166,6 +192,12 @@ new tap; held pressure can affect Y immediately. Live Values and Charts show
 the resulting controller inputs, not the disabled sensors' individual forces.
 Both inputs are enabled by default.
 
+Under **Y axis**, set **Accel (%)** for stirrup acceleration and **Brake (%)**
+for both-rein deceleration, then select **Save Settings**. Each accepts 1–500%
+and defaults to 100% (the previous rate). Try 200% braking for a faster stop.
+When both inputs are active, their separately scaled contributions oppose
+each other; braking cannot move Y past neutral.
+
 The **Rumble limit (%)** defaults to 0 and caps motor output; **Gain (%)**
 defaults to 100 and amplifies game feedback from 0 to 500%. For example,
 200% gain doubles a 20% request to 40%, subject to the limit. Existing settings
@@ -176,6 +208,17 @@ changes, without applying gain. Continuous
 rumble stops after 10 seconds until the game requests zero intensity. Steam
 Input, RDR Online, and Windows forwarding have not been verified. See the
 [firmware wiring instructions](../firmware/README.md#rumble-motor) before testing.
+
+Enable **Gallop rumble effect** and save settings to add a pulsing effect while
+the connected gamepad's calibrated Y output is forward. Higher forward Y
+deflection and recent stirrup taps make it faster and stronger; the tap boost
+fades and scales down with forward Y. The effect stops at neutral, not when
+pressure is released, because Y holds its last value. It estimates speed from
+the controller rather than the game. It defaults off, needs a nonzero rumble
+limit, and uses the stronger of
+the gallop and game feedback, capped by that limit. Game gain does not change
+gallop strength. Unlike continuous game feedback, gallop pulses can continue
+past 10 seconds; check the motor and driver thermal ratings.
 
 Choose **X** or **Yaw (Rz)** for rein steering. The selected axis follows the
 rein difference and returns to center on release; the other stays centered.
@@ -196,6 +239,29 @@ but holds its last position after the controls are released. A saved deadzone
 also changes the output produced by a medium-force rein calibration.
 
 ## Build for distribution
+
+### GitHub releases
+
+When a pull request is merged into `main`, the release workflow reads the
+repository-root `COMPANION_APP_VERSION` file. Set it to a numeric
+`MAJOR.MINOR.PATCH` version and include it in the pull request. The workflow
+creates a release tagged `companion-v<version>` with:
+
+- A ZIP containing the companion source and version file.
+- A standalone Windows x86-64 `.exe`.
+- A Linux x86-64 AppImage, built on Ubuntu 22.04.
+
+The source archive's Python package and app metadata are stamped with the
+release version, and both executables are built from that archive. Existing
+releases are skipped rather than replaced; an existing tag without a release
+must be resolved manually. A failed upload may leave a draft release that
+requires manual cleanup before retrying. The workflow needs `contents: write`
+permission to publish. The binaries are unsigned and have not been verified
+on every target system; Linux still requires compatible system libraries,
+serial-device permissions, and FUSE to run AppImages normally.
+
+Firmware uses a separate `firmware-v<version>` release and ZIP; see the
+[firmware release instructions](../firmware/README.md#firmware-releases).
 
 ### Standalone applications (no Python installation required)
 
@@ -234,8 +300,9 @@ Linux distribution you intend to support: PyInstaller does not bundle glibc,
 and binaries built on newer systems may not run on older ones. A compatible
 graphical desktop and system libraries are still required.
 
-PyInstaller collects Tkinter/Tcl/Tk and the app's Python dependencies; no new
-plotting libraries are needed. These are portable application folders, not
+PyInstaller collects Tkinter/Tcl/Tk and the app's Python dependencies, including
+mpremote for firmware updates; no separate mpremote executable is needed.
+These are portable application folders, not
 installers. Test each archive on a clean target machine without Python installed:
 launch the app, check Charts with a connected controller, and verify calibration
 read/write and USB serial access. Windows SmartScreen may warn about unsigned
@@ -262,7 +329,7 @@ Python package instead of a standalone executable:
 The existing Hatch configuration creates a `.whl` and `.tar.gz` in `dist/`.
 Recipients install the wheel with `python -m pip install <path-to-wheel.whl>`
 and run `horse-companion` or `python -m companion_app` in their environment.
-Pip installs `pyserial`; Tk support must be provided by their Python/system
+Pip installs `pyserial` and `mpremote`; Tk support must be provided by their Python/system
 installation. Building a wheel does not create a Windows or Linux executable.
 
 ## Layout

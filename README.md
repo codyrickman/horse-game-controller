@@ -45,7 +45,8 @@ input is reported separately as a USB HID gamepad on the same composite USB
 device (X, Y, and yaw axes and four button slots).
 The HX711 load cells on GP2/GP3 and GP4/GP5 steer X or yaw. HX711s on
 GP6/GP7 and GP8/GP9 read the left and right stirrups; their combined force
-changes Y over time and generates a configurable A/B/X/Y button tap for quick
-impulses. BOOTSEL is not a game button.
+changes Y over time. A quick press and release of either stirrup generates a
+configurable A/B/X/Y button tap, even while the other stirrup is held.
+BOOTSEL is not a game button.
 Windows uses generic HID/DirectInput, not
 Xbox/XInput; Linux uses its standard HID input driver.
