@@ -1,0 +1,90 @@
+name: Release firmware
+
+on:
+  pull_request_target:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    concurrency:
+      group: firmware-release
+      cancel-in-progress: false
+    steps:
+      - name: Check out the merged commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          persist-credentials: false
+      - name: Validate version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(cat FIRWMARE_VERSION)"
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]]; then
+            echo "::error::FIRWMARE_VERSION must contain a numeric MAJOR.MINOR.PATCH version with at most nine digits per component."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=firmware-v$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Check for an existing release or tag
+        id: release
+        uses: actions/github-script@v7
+        env:
+          TAG_NAME: ${{ steps.version.outputs.tag }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const tag = process.env.TAG_NAME;
+            try {
+              await github.rest.repos.getReleaseByTag({ owner, repo, tag });
+              core.notice(`Release ${tag} already exists; skipping.`);
+              core.setOutput("publish", "false");
+              return;
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            try {
+              await github.rest.git.getRef({ owner, repo, ref: `tags/${tag}` });
+              throw new Error(`Tag ${tag} exists without a release; resolve it before publishing.`);
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            core.setOutput("publish", "true");
+      - name: Prepare firmware archive
+        if: steps.release.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir stage
+          git archive HEAD firmware | tar -xf - -C stage
+          printf 'VERSION = "%s"\n' "$VERSION" > stage/firmware/controller/version.py
+          cd stage/firmware
+          zip -q "../../HorseControllerFirmware-$VERSION.zip" \
+            boot.py main.py config.py controller/*.py
+      - name: Publish firmware release
+        if: steps.release.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          COMMIT: ${{ steps.version.outputs.commit }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" "HorseControllerFirmware-$VERSION.zip" \
+            --target "$COMMIT" --title "Firmware $VERSION" --latest=false \
+            --notes "MicroPython application firmware $VERSION for the Pico 2. MicroPython must already be installed." \
+            --draft
+          gh release edit "$TAG" --draft=false --latest=false

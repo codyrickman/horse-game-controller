@@ -72,6 +72,26 @@ which would disconnect runtime USB. Use a hard reset or unplug/replug to
 re-enumerate with the configured identity. USB configuration requires a
 MicroPython build with `machine.USBDevice` support.
 
+## Firmware releases
+
+On a pull request merged into `main`, the firmware release workflow reads the
+root `FIRWMARE_VERSION` file (the spelling is intentional). Set it to a numeric
+`MAJOR.MINOR.PATCH`, with at most nine digits per component, and increment it
+when releasing firmware changes. The workflow publishes a
+`firmware-v<version>` release with a `HorseControllerFirmware-<version>.zip`
+containing the MicroPython application files. The archive is not a MicroPython
+UF2; install MicroPython separately. Existing releases are skipped; a tag
+without a release must be resolved manually. A failed upload may leave a draft
+that needs manual cleanup.
+
+The archive stamps its version into `controller/version.py`, which the
+companion reads over serial. Development flashes report `development` rather
+than a release version. The companion can download and install newer releases;
+it preserves `calibration.json` but replaces `config.py` and other firmware
+files. Updates are not atomic. After an interrupted update, reconnect the
+board and use the explicit-port development flashing procedure above to
+recover, including reinstalling MicroPython first if necessary.
+
 ## Sensor wiring and axis setup
 
 Connect the first HX711's DT/DOUT to GP2 and SCK/PD_SCK to GP3; connect the

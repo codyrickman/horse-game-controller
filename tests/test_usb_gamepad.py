@@ -1584,6 +1584,11 @@ class ReinProtocolTests(unittest.TestCase):
             self.link._handle(json.dumps(message), self.calibration, self.sensors)
         return json.loads(output.getvalue())
 
+    def test_firmware_version_response_preserves_request_id(self):
+        self.assertEqual(self.command({"cmd": "get_version", "id": 9}),
+                         {"cmd": "get_version", "id": 9, "ok": True,
+                          "version": "development"})
+
     def test_advanced_calibration_rejects_invalid_rein_axis(self):
         result = self.command({"cmd": "set_calibration", "data": {"rein_axis": "z"}})
         self.assertFalse(result["ok"])
