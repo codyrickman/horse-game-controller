@@ -1,19 +1,19 @@
 name: Release firmware
 
 on:
-  pull_request_target:
-    types: [closed]
+  push:
     branches: [main]
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
   release:
-    if: github.event.pull_request.merged == true
     runs-on: ubuntu-22.04
     permissions:
       contents: write
+      pull-requests: read
     concurrency:
       group: firmware-release
       cancel-in-progress: false
@@ -21,9 +21,16 @@ jobs:
       - name: Check out the merged commit
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Check for a merged pull request
+        id: merged
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await require('./.github/scripts/check-merged-pr.cjs')({ github, context, core });
       - name: Validate version
+        if: steps.merged.outputs.merged == 'true'
         id: version
         shell: bash
         run: |
@@ -37,6 +44,7 @@ jobs:
           echo "tag=firmware-v$version" >> "$GITHUB_OUTPUT"
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Check for an existing release or tag
+        if: steps.merged.outputs.merged == 'true'
         id: release
         uses: actions/github-script@v7
         env:

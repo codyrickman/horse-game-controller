@@ -251,6 +251,12 @@ creates a release tagged `companion-v<version>` with:
 - A standalone Windows x86-64 `.exe`.
 - A Linux x86-64 AppImage, built on Ubuntu 22.04.
 
+The workflow runs on pushes to `main` and checks GitHub for a pull request
+merged at that exact commit; direct pushes do not publish releases. It retries
+the check briefly while GitHub updates pull request metadata. If the merge is
+not visible in time, rerun the workflow. Pushes made with `GITHUB_TOKEN` do not
+normally trigger another workflow.
+
 The source archive's Python package and app metadata are stamped with the
 release version, and both executables are built from that archive. Existing
 releases are skipped rather than replaced; an existing tag without a release

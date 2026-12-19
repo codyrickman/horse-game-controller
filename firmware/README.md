@@ -84,6 +84,12 @@ UF2; install MicroPython separately. Existing releases are skipped; a tag
 without a release must be resolved manually. A failed upload may leave a draft
 that needs manual cleanup.
 
+The workflow runs on pushes to `main` and checks that the pushed commit is
+the merge commit of a pull request; direct pushes do not publish releases.
+It retries briefly while GitHub updates pull request metadata. If the merge is
+not visible in time, rerun the workflow. Pushes made with `GITHUB_TOKEN` do not
+normally trigger another workflow.
+
 The archive stamps its version into `controller/version.py`, which the
 companion reads over serial. Development flashes report `development` rather
 than a release version. The companion can download and install newer releases;
