@@ -10,6 +10,36 @@ except ImportError:
     PWM = Pin = None
 
 
+class GallopEffect:
+    """Generate motor pulses from forward stick position and recent taps."""
+
+    def __init__(self):
+        self._last_at = None
+        self._phase = 0
+        self._boost_milli = 0
+        self._tap_active = False
+
+    def update(self, y, tap, enabled):
+        now = time.ticks_ms()
+        elapsed = (max(0, time.ticks_diff(now, self._last_at))
+                   if self._last_at is not None else 0)
+        self._last_at = now
+        forward = max(0, min(32768, 32768 - y))
+        if not enabled or not forward:
+            self._phase = 0
+            self._boost_milli = 0
+            self._tap_active = tap
+            return 0
+        self._boost_milli = max(0, self._boost_milli - elapsed * 4096)
+        if tap and not self._tap_active:
+            self._boost_milli = min(16384 * 1000, self._boost_milli + 4096 * 1000)
+        self._tap_active = tap
+        speed = forward * (49152 + self._boost_milli // 1000) // 65536
+        period = 700 - speed * 450 // 32768
+        self._phase = (self._phase + elapsed) % period
+        return speed * 65535 // 32768 if self._phase < period * 30 // 100 else 0
+
+
 class RumbleMotor:
     def __init__(self):
         if PWM is None or Pin is None:
@@ -27,7 +57,7 @@ class RumbleMotor:
         self._pwm.duty_u16(percent * 65535 // 100)
         self._test_started = time.ticks_ms()
 
-    def update(self, game_level=0, limit=0, gain=100):
+    def update(self, game_level=0, limit=0, gain=100, gallop_level=0):
         if (self._test_started is not None
                 and time.ticks_diff(time.ticks_ms(), self._test_started) >= config.RUMBLE_TEST_MS):
             self._test_started = None
@@ -41,7 +71,8 @@ class RumbleMotor:
               time.ticks_diff(time.ticks_ms(), self._game_started) >= 10000):
             self._game_timed_out = True
         if self._test_started is None:
-            duty = 0 if self._game_timed_out else requested
+            game = 0 if self._game_timed_out else requested
+            duty = max(game, min(gallop_level, limit * 65535 // 100))
             self._pwm.duty_u16(duty)
 
     def stop(self):

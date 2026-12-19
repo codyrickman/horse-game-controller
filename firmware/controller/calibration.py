@@ -95,13 +95,18 @@ class Calibration:
 
     @staticmethod
     def validate_stirrup_thresholds(thresholds):
-        if not isinstance(thresholds, dict):
-            raise ValueError("Stirrup thresholds must be an object")
-        press, release = thresholds.get("press"), thresholds.get("release")
-        if (type(press) is not int or type(release) is not int
-                or not 0 <= release < press <= 65536):
-            raise ValueError("Invalid stirrup thresholds")
-        return {"press": press, "release": release}
+        def validate_pair(values):
+            if not isinstance(values, dict):
+                raise ValueError("Stirrup thresholds must be an object")
+            press, release = values.get("press"), values.get("release")
+            if (type(press) is not int or type(release) is not int
+                    or not 0 <= release < press <= 65536):
+                raise ValueError("Invalid stirrup thresholds")
+            return {"press": press, "release": release}
+
+        if isinstance(thresholds, dict) and set(thresholds) == {"left", "right"}:
+            return {side: validate_pair(thresholds[side]) for side in ("left", "right")}
+        return validate_pair(thresholds)
 
     def stirrup_thresholds(self):
         if "stirrup_thresholds" not in self.data:
@@ -191,6 +196,29 @@ class Calibration:
     def rumble_gain(self):
         return self.validate_rumble_gain(self.data.get("rumble_gain", 100))
 
+    @staticmethod
+    def validate_gallop_enabled(enabled):
+        if type(enabled) is not bool:
+            raise ValueError("Gallop effect enabled must be a boolean")
+        return enabled
+
+    def gallop_enabled(self):
+        return self.validate_gallop_enabled(self.data.get("gallop_enabled", False))
+
+    @staticmethod
+    def validate_movement_rates(rates):
+        if not isinstance(rates, dict) or set(rates) != {"acceleration", "deceleration"}:
+            raise ValueError("Movement rates must contain acceleration and deceleration")
+        for name in ("acceleration", "deceleration"):
+            if type(rates[name]) is not int or not 1 <= rates[name] <= 500:
+                raise ValueError("%s rate must be an integer from 1 to 500" % name.capitalize())
+        return {"acceleration": rates["acceleration"], "deceleration": rates["deceleration"]}
+
+    def movement_rates(self):
+        return self.validate_movement_rates(
+            self.data.get("movement_rates", {"acceleration": 100, "deceleration": 100})
+        )
+
     def save_deadzones(self, data: dict, path: str) -> None:
         zones = self.validate_deadzones(data)
         if "yaw" not in data:
@@ -207,6 +235,10 @@ class Calibration:
             candidate["rumble_limit"] = self.validate_rumble_limit(data["rumble_limit"])
         if "rumble_gain" in data:
             candidate["rumble_gain"] = self.validate_rumble_gain(data["rumble_gain"])
+        if "gallop_enabled" in data:
+            candidate["gallop_enabled"] = self.validate_gallop_enabled(data["gallop_enabled"])
+        if "movement_rates" in data:
+            candidate["movement_rates"] = self.validate_movement_rates(data["movement_rates"])
         Calibration(candidate).save(path)
         self.data = candidate
 

@@ -142,13 +142,17 @@ summed. Holding either decreases Y over time; pulling both
 reins increases it only as far as neutral (32768). Releasing the controls holds Y at its last value, and
 the first 5% of calibrated stirrup force is ignored to limit noise drift.
 For counting, both stirrups must reach 10% of their full-press force together,
-then both return to 5% or less. The button press threshold is 50% of the average recorded combined tap peak,
-and release is 25%. Release within 500 ms to generate a button tap. Longer
-holds do not generate taps;
+then both return to 5% or less. Each stirrup's button press threshold is 50%
+of its average recorded tap peak, and release is 25%. During gameplay, release
+either stirrup within 500 ms to generate a button tap, even while the other
+is held. Longer holds do not generate taps;
 all stirrup pressure continues to affect Y. Choose A, B, X, or Y in the
 **Controls** tab and select **Save Settings**. The labels correspond to HID
 buttons 1, 2, 3, and 4 respectively; actual game mappings depend on the host
 or controller-mapping software. Map the selected button to gallop/sprint.
+After updating firmware and the companion app, recalibrate to set each stirrup's
+tap sensitivity separately. Existing combined thresholds are divided by two
+until recalibration.
 
 The advanced JSON editor is separate from these workflows. Its legacy write
 command changes the in-memory calibration data only; use the wizards to
@@ -166,6 +170,12 @@ new tap; held pressure can affect Y immediately. Live Values and Charts show
 the resulting controller inputs, not the disabled sensors' individual forces.
 Both inputs are enabled by default.
 
+Under **Y axis**, set **Accel (%)** for stirrup acceleration and **Brake (%)**
+for both-rein deceleration, then select **Save Settings**. Each accepts 1–500%
+and defaults to 100% (the previous rate). Try 200% braking for a faster stop.
+When both inputs are active, their separately scaled contributions oppose
+each other; braking cannot move Y past neutral.
+
 The **Rumble limit (%)** defaults to 0 and caps motor output; **Gain (%)**
 defaults to 100 and amplifies game feedback from 0 to 500%. For example,
 200% gain doubles a 20% request to 40%, subject to the limit. Existing settings
@@ -176,6 +186,17 @@ changes, without applying gain. Continuous
 rumble stops after 10 seconds until the game requests zero intensity. Steam
 Input, RDR Online, and Windows forwarding have not been verified. See the
 [firmware wiring instructions](../firmware/README.md#rumble-motor) before testing.
+
+Enable **Gallop rumble effect** and save settings to add a pulsing effect while
+the connected gamepad's calibrated Y output is forward. Higher forward Y
+deflection and recent stirrup taps make it faster and stronger; the tap boost
+fades and scales down with forward Y. The effect stops at neutral, not when
+pressure is released, because Y holds its last value. It estimates speed from
+the controller rather than the game. It defaults off, needs a nonzero rumble
+limit, and uses the stronger of
+the gallop and game feedback, capped by that limit. Game gain does not change
+gallop strength. Unlike continuous game feedback, gallop pulses can continue
+past 10 seconds; check the motor and driver thermal ratings.
 
 Choose **X** or **Yaw (Rz)** for rein steering. The selected axis follows the
 rein difference and returns to center on release; the other stays centered.

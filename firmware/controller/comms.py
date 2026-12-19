@@ -93,6 +93,10 @@ class CompanionLink:
                     calibration.validate_rumble_limit(data["rumble_limit"])
                 if "rumble_gain" in data:
                     calibration.validate_rumble_gain(data["rumble_gain"])
+                if "gallop_enabled" in data:
+                    calibration.validate_gallop_enabled(data["gallop_enabled"])
+                if "movement_rates" in data:
+                    calibration.validate_movement_rates(data["movement_rates"])
             except ValueError as error:
                 print(json.dumps({"ok": False, "error": str(error)}))
             else:
@@ -170,6 +174,8 @@ class CompanionLink:
                 enabled_inputs = calibration.enabled_inputs()
                 rumble_limit = calibration.rumble_limit()
                 rumble_gain = calibration.rumble_gain()
+                gallop_enabled = calibration.gallop_enabled()
+                movement_rates = calibration.movement_rates()
             except ValueError as error:
                 print(json.dumps({"cmd": cmd, "id": msg.get("id"),
                                   "ok": False, "error": str(error)}))
@@ -178,7 +184,8 @@ class CompanionLink:
                                   "ok": True, "deadzones": zones, "rein_axis": rein_axis,
                                   "stirrup_button": stirrup_button,
                                   "enabled_inputs": enabled_inputs, "rumble_limit": rumble_limit,
-                                  "rumble_gain": rumble_gain}))
+                                  "rumble_gain": rumble_gain, "gallop_enabled": gallop_enabled,
+                                  "movement_rates": movement_rates}))
         elif cmd == "save_deadzones":
             try:
                 calibration.save_deadzones(msg.get("data"), config.CALIBRATION_FILE)

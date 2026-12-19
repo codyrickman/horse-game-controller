@@ -336,8 +336,11 @@ class UsbGamepadTests(unittest.TestCase):
         calibration_type.load.return_value = calibration
         calibration.rumble_limit.return_value = 40
         calibration.rumble_gain.return_value = 200
+        calibration.gallop_enabled.return_value = True
         link = Mock()
         motor = Mock()
+        gallop = Mock()
+        gallop.update.return_value = 12000
         namespace = runpy.run_path(str(ROOT / "firmware/main.py"))
         with (
             patch.object(hid_report, "_reporter", self.reporter),
@@ -346,6 +349,7 @@ class UsbGamepadTests(unittest.TestCase):
                 "Calibration": calibration_type,
                 "CompanionLink": lambda rumble: link,
                 "RumbleMotor": lambda: motor,
+                "GallopEffect": lambda: gallop,
                 "time": SimpleNamespace(sleep_ms=Mock(side_effect=StopIteration)),
             }),
             contextlib.redirect_stdout(io.StringIO()),
@@ -355,7 +359,8 @@ class UsbGamepadTests(unittest.TestCase):
         self.assertEqual(self.usb.submit_xfer.call_args.args[1],
                          b"\x01" + struct.pack("<HHHB", 100, 200, 32768, 1))
         link.poll.assert_called_once_with(snapshot, snapshot, calibration, sensors)
-        motor.update.assert_called_once_with(0, 40, 200)
+        gallop.update.assert_called_once_with(200, True, True)
+        motor.update.assert_called_once_with(0, 40, 200, 12000)
         motor.stop.assert_called_once_with()
 
     def test_sensor_reads_each_load_cell(self):
@@ -386,7 +391,7 @@ class UsbGamepadTests(unittest.TestCase):
              (33002, 32768, 32768, 0)],
         )
 
-    def test_stirrups_sum_for_y_and_button_taps(self):
+    def test_stirrups_sum_for_y_but_taps_use_individual_forces(self):
         rein_right, rein_left, stirrup_left, stirrup_right = (Mock() for _ in range(4))
         for cell in (rein_right, rein_left, stirrup_left, stirrup_right):
             cell.read.return_value = 0
@@ -406,7 +411,7 @@ class UsbGamepadTests(unittest.TestCase):
             self.clock += 100
             self.assertFalse(device.read()["button_a"])
             stirrup_right.read.return_value = 0
-            self.assertTrue(device.read()["button_a"])
+            self.assertFalse(device.read()["button_a"])
             self.clock += 100
             device.read()
             self.clock += 20
@@ -461,7 +466,10 @@ class UsbGamepadTests(unittest.TestCase):
             self.assertEqual(stirrup_right.read.call_count, 1)
 
     def test_calibrated_stirrup_thresholds_control_button_detection(self):
-        stored = calibration.Calibration({"stirrup_thresholds": {"press": 10000, "release": 5000}})
+        stored = calibration.Calibration({"stirrup_thresholds": {
+            "left": {"press": 10000, "release": 5000},
+            "right": {"press": 10000, "release": 5000},
+        }})
         rein_right, rein_left, stirrup_left, stirrup_right = (Mock() for _ in range(4))
         for cell in (rein_right, rein_left, stirrup_left, stirrup_right):
             cell.read.return_value = 0
@@ -478,10 +486,101 @@ class UsbGamepadTests(unittest.TestCase):
             device.read()
             stirrup_left.read.return_value = 0
             self.assertFalse(device.read()["button_a"])
-            stirrup_left.read.return_value = stirrup_right.read.return_value = 5000
+            stirrup_left.read.return_value = 10000
             device.read()
             stirrup_left.read.return_value = 0
             self.assertTrue(device.read()["button_a"])
+
+    def test_either_stirrup_taps_while_other_is_held(self):
+        stored = calibration.Calibration({
+            "stirrup_thresholds": {
+                "left": {"press": 3000, "release": 1500},
+                "right": {"press": 7000, "release": 3500},
+            },
+        })
+        cells = [idle_load_cell() for _ in range(4)]
+        for cell in cells:
+            cell.sample = 0
+        left, right = cells[2:]
+        with patch.object(sensors, "ADC", Mock()), patch.object(
+            sensors, "HX711", Mock(side_effect=cells)
+        ):
+            device = sensors.Sensors(stored)
+            device.read()
+            left.read.return_value = 20000
+            device.read()
+            self.clock += 600
+            right.read.return_value = 7000
+            before = device.read()["y"]
+            self.clock += 100
+            right.read.return_value = 0
+            result = device.read()
+            self.assertTrue(result["button_a"])
+            self.assertLess(result["y"], before)
+            self.clock += 100
+            left.read.return_value = 0
+            self.assertFalse(device.read()["button_a"])
+            right.read.return_value = 4000
+            device.read()
+            right.read.return_value = 0
+            self.assertFalse(device.read()["button_a"])
+
+    def test_legacy_combined_thresholds_are_usable_for_individual_taps(self):
+        stored = calibration.Calibration({
+            "stirrup_thresholds": {"press": 10000, "release": 5000},
+        })
+        cells = [idle_load_cell() for _ in range(4)]
+        for cell in cells:
+            cell.sample = 0
+        with patch.object(sensors, "ADC", Mock()), patch.object(
+            sensors, "HX711", Mock(side_effect=cells)
+        ):
+            device = sensors.Sensors(stored)
+            device.read()
+            cells[2].read.return_value = 5000
+            device.read()
+            cells[2].read.return_value = 0
+            self.assertTrue(device.read()["button_a"])
+
+    def test_left_tap_works_while_right_stirrup_is_held(self):
+        stored = calibration.Calibration({"stirrup_thresholds": {
+            "left": {"press": 3000, "release": 1500},
+            "right": {"press": 7000, "release": 3500},
+        }})
+        cells = [idle_load_cell() for _ in range(4)]
+        for cell in cells:
+            cell.sample = 0
+        with patch.object(sensors, "ADC", Mock()), patch.object(
+            sensors, "HX711", Mock(side_effect=cells)
+        ):
+            device = sensors.Sensors(stored)
+            device.read()
+            cells[3].read.return_value = 20000
+            device.read()
+            self.clock += 600
+            cells[2].read.return_value = 3000
+            device.read()
+            self.clock += 100
+            cells[2].read.return_value = 0
+            self.assertTrue(device.read()["button_a"])
+
+    def test_simultaneous_releases_generate_one_button_tap(self):
+        cells = [idle_load_cell() for _ in range(4)]
+        for cell in cells:
+            cell.sample = 0
+        with patch.object(sensors, "ADC", Mock()), patch.object(
+            sensors, "HX711", Mock(side_effect=cells)
+        ):
+            device = sensors.Sensors()
+            device.read()
+            cells[2].read.return_value = cells[3].read.return_value = 5000
+            device.read()
+            cells[2].read.return_value = cells[3].read.return_value = 0
+            self.assertTrue(device.read()["button_a"])
+            self.clock += 40
+            self.assertFalse(device.read()["button_a"])
+            self.clock += 20
+            self.assertFalse(device.read()["button_a"])
 
     def test_stirrup_recording_samples_both_and_fails_on_disconnect(self):
         rein_right, rein_left, stirrup_left, stirrup_right = (Mock() for _ in range(4))
@@ -894,6 +993,46 @@ class UsbGamepadTests(unittest.TestCase):
         self.assertEqual(once, 16768)
         self.assertEqual(ten_times, once)
 
+    def test_independent_acceleration_and_braking_rates_apply_to_combined_forces(self):
+        stored = calibration.Calibration({
+            "movement_rates": {"acceleration": 50, "deceleration": 200},
+        })
+        right, left, stirrup = Mock(), Mock(), Mock()
+        right.read.return_value = left.read.return_value = 0
+        stirrup.read.return_value = 32768
+        with (
+            patch.object(sensors, "ADC", Mock()),
+            patch.object(sensors, "HX711", Mock(
+                side_effect=(right, left, stirrup, idle_load_cell())
+            )),
+            patch.object(sensors.config, "Y_AXIS_RATE_PER_SECOND", 32768),
+        ):
+            device = sensors.Sensors(stored)
+            self.clock += 1000
+            self.assertEqual(device.read()["y"], 16384)
+            stirrup.read.return_value = 0
+            right.read.return_value = left.read.return_value = 18022
+            self.clock += 250
+            self.assertEqual(device.read()["y"], 24576)
+            stirrup.read.return_value = 32768
+            self.clock += 250
+            self.assertEqual(device.read()["y"], 28672)
+            stored.data["movement_rates"]["deceleration"] = 100
+            self.clock += 250
+            self.assertEqual(device.read()["y"], 28672)
+            stirrup.read.return_value = 0
+            self.clock += 1000
+            self.assertEqual(device.read()["y"], 32768)
+            stored.data["movement_rates"] = {"acceleration": 500, "deceleration": 500}
+            right.read.return_value = left.read.return_value = 0
+            stirrup.read.return_value = 32768
+            self.clock += 250
+            self.assertEqual(device.read()["y"], 0)
+            stirrup.read.return_value = 0
+            right.read.return_value = left.read.return_value = 18022
+            self.clock += 1000
+            self.assertEqual(device.read()["y"], 32768)
+
     def test_both_reins_stop_at_neutral_while_stirrups_remain_usable(self):
         right, left, stirrup = Mock(), Mock(), Mock()
         right.read.return_value = left.read.return_value = 18022
@@ -942,6 +1081,89 @@ class UsbGamepadTests(unittest.TestCase):
 
 
 class RumbleMotorTests(unittest.TestCase):
+    def test_gallop_follows_deceleration_even_with_recent_taps(self):
+        clock = [0]
+        with (
+            patch.object(rumble.time, "ticks_ms", lambda: clock[0], create=True),
+            patch.object(rumble.time, "ticks_diff", lambda a, b: a - b, create=True),
+        ):
+            effect = rumble.GallopEffect()
+            effect.update(0, False, True)
+            for _ in range(4):
+                effect.update(0, True, True)
+                effect.update(0, False, True)
+            fast = effect.update(0, False, True)
+            slower = effect.update(8192, False, True)
+            slowest = effect.update(24576, False, True)
+            self.assertGreater(fast, slower)
+            self.assertGreater(slower, slowest)
+            self.assertGreater(slowest, 0)
+            self.assertEqual(effect.update(32768, False, True), 0)
+
+    def test_gallop_tracks_forward_speed_taps_and_disable(self):
+        clock = [0]
+        with (
+            patch.object(rumble.time, "ticks_ms", lambda: clock[0], create=True),
+            patch.object(rumble.time, "ticks_diff", lambda a, b: a - b, create=True),
+        ):
+            slow, reference = rumble.GallopEffect(), rumble.GallopEffect()
+            fast = rumble.GallopEffect()
+            self.assertEqual(slow.update(32768, False, True), 0)
+            slow_level = slow.update(24576, False, True)
+            reference.update(24576, False, True)
+            fast_level = fast.update(16384, False, True)
+            self.assertGreater(fast_level, slow_level)
+            boosted = slow.update(24576, True, True)
+            self.assertGreater(boosted, slow_level)
+            self.assertEqual(slow.update(24576, True, True), boosted)
+            slow.update(24576, False, True)
+            self.assertGreater(slow.update(24576, True, True), boosted)
+            clock[0] = 2464
+            self.assertEqual(slow.update(24576, False, True),
+                             reference.update(24576, False, True))
+            self.assertEqual(slow.update(32768, False, True), 0)
+            self.assertEqual(slow.update(50000, False, True), 0)
+            self.assertEqual(fast.update(0, False, False), 0)
+            self.assertGreater(fast.update(0, False, True), 0)
+
+    def test_faster_gallop_has_shorter_pulse_period(self):
+        clock = [0]
+        with (
+            patch.object(rumble.time, "ticks_ms", lambda: clock[0], create=True),
+            patch.object(rumble.time, "ticks_diff", lambda a, b: a - b, create=True),
+        ):
+            slow, fast = rumble.GallopEffect(), rumble.GallopEffect()
+            self.assertGreater(slow.update(24576, False, True), 0)
+            self.assertGreater(fast.update(0, False, True), 0)
+            clock[0] = 420
+            self.assertEqual(slow.update(24576, False, True), 0)
+            self.assertGreater(fast.update(0, False, True), 0)
+
+    def test_gallop_mixes_with_game_and_respects_limit_and_game_timeout(self):
+        pwm, pin = Mock(), Mock()
+        pin.OUT = 1
+        clock = [0]
+        with (
+            patch.object(rumble, "Pin", pin),
+            patch.object(rumble, "PWM", Mock(return_value=pwm)),
+            patch.object(rumble.time, "ticks_ms", lambda: clock[0], create=True),
+            patch.object(rumble.time, "ticks_diff", lambda a, b: a - b, create=True),
+        ):
+            motor = rumble.RumbleMotor()
+            motor.update(20000, 50, 100, 30000)
+            pwm.duty_u16.assert_called_with(30000)
+            motor.test(10)
+            motor.update(20000, 50, 100, 30000)
+            pwm.duty_u16.assert_called_with(6553)
+            clock[0] = 500
+            motor.update(20000, 50, 200, 30000)
+            pwm.duty_u16.assert_called_with(32767)
+            clock[0] = 10000
+            motor.update(20000, 50, 200, 30000)
+            pwm.duty_u16.assert_called_with(30000)
+            motor.update(0, 0, 100, 65535)
+            pwm.duty_u16.assert_called_with(0)
+
     def test_test_pulse_starts_off_uses_requested_level_and_stops(self):
         pwm = Mock()
         pin = Mock()
@@ -1375,11 +1597,17 @@ class ReinProtocolTests(unittest.TestCase):
         self.assertEqual(self.calibration.stirrup_button(), "a")
 
     def test_advanced_calibration_rejects_invalid_stirrup_thresholds(self):
-        result = self.command({"cmd": "set_calibration", "data": {
-            "stirrup_thresholds": {"press": 5, "release": 5},
-        }})
-        self.assertFalse(result["ok"])
-        self.assertIsNone(self.calibration.stirrup_thresholds())
+        for thresholds in (
+            {"press": 5, "release": 5},
+            {"left": {"press": 5, "release": 1}, "right": {"press": 5, "release": 5}},
+            {"left": {"left": {}, "right": {}}, "right": {"press": 5, "release": 1}},
+        ):
+            with self.subTest(thresholds=thresholds):
+                result = self.command({"cmd": "set_calibration", "data": {
+                    "stirrup_thresholds": thresholds,
+                }})
+                self.assertFalse(result["ok"])
+                self.assertIsNone(self.calibration.stirrup_thresholds())
 
     def test_capture_requires_both_sensors_and_returns_tagged_raw_readings(self):
         self.sensors.rein_readings.return_value = None
@@ -1431,7 +1659,10 @@ class ReinProtocolTests(unittest.TestCase):
         data = {
             "left": {"zero": 500, "medium": -500},
             "right": {"zero": -100, "medium": 900},
-            "thresholds": {"press": 16000, "release": 8000},
+            "thresholds": {
+                "left": {"press": 5000, "release": 2500},
+                "right": {"press": 8000, "release": 4000},
+            },
         }
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "calibration.json")
@@ -1541,6 +1772,80 @@ class ReinProtocolTests(unittest.TestCase):
 
 
 class DeadzoneTests(unittest.TestCase):
+    def test_movement_rates_persist_validate_and_default(self):
+        stored = calibration.Calibration()
+        link = comms.CompanionLink.__new__(comms.CompanionLink)
+
+        def command(message):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                link._handle(json.dumps(message), stored, Mock())
+            return json.loads(output.getvalue())
+
+        self.assertEqual(command({"cmd": "get_deadzones"})["movement_rates"],
+                         {"acceleration": 100, "deceleration": 100})
+        rates = {"acceleration": 50, "deceleration": 200}
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "calibration.json")
+            with patch.object(comms.config, "CALIBRATION_FILE", path):
+                self.assertTrue(command({"cmd": "save_deadzones", "data": {
+                    "x": 0, "y": 0, "movement_rates": rates,
+                }})["ok"])
+                self.assertEqual(calibration.Calibration.load(path).movement_rates(), rates)
+                self.assertTrue(command({"cmd": "save_deadzones", "data": {
+                    "x": 0, "y": 0,
+                }})["ok"])
+                self.assertEqual(calibration.Calibration.load(path).movement_rates(), rates)
+                for bad in (None, {}, {"acceleration": True, "deceleration": 100},
+                            {"acceleration": 1, "deceleration": 501},
+                            {"acceleration": 0, "deceleration": 100}):
+                    with self.subTest(value=bad):
+                        self.assertFalse(command({"cmd": "save_deadzones", "data": {
+                            "x": 0, "y": 0, "movement_rates": bad,
+                        }})["ok"])
+                        self.assertFalse(command({"cmd": "set_calibration", "data": {
+                            "movement_rates": bad,
+                        }})["ok"])
+                        self.assertEqual(calibration.Calibration.load(path).movement_rates(), rates)
+                limits = {"acceleration": 1, "deceleration": 500}
+                self.assertTrue(command({"cmd": "save_deadzones", "data": {
+                    "x": 0, "y": 0, "movement_rates": limits,
+                }})["ok"])
+                self.assertEqual(calibration.Calibration.load(path).movement_rates(), limits)
+
+    def test_gallop_setting_defaults_persists_and_rejects_invalid_values(self):
+        stored = calibration.Calibration()
+        link = comms.CompanionLink.__new__(comms.CompanionLink)
+
+        def command(message):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                link._handle(json.dumps(message), stored, Mock())
+            return json.loads(output.getvalue())
+
+        self.assertFalse(command({"cmd": "get_deadzones"})["gallop_enabled"])
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "calibration.json")
+            with patch.object(comms.config, "CALIBRATION_FILE", path):
+                self.assertTrue(command({"cmd": "save_deadzones", "data": {
+                    "x": 0, "y": 0, "gallop_enabled": True,
+                }})["ok"])
+                self.assertTrue(calibration.Calibration.load(path).gallop_enabled())
+                for bad in (0, 1, None, "true"):
+                    with self.subTest(value=bad):
+                        self.assertFalse(command({"cmd": "save_deadzones", "data": {
+                            "x": 0, "y": 0, "gallop_enabled": bad,
+                        }})["ok"])
+                        self.assertFalse(command({"cmd": "set_calibration", "data": {
+                            "gallop_enabled": bad,
+                        }})["ok"])
+                        self.assertTrue(calibration.Calibration.load(path).gallop_enabled())
+                self.assertTrue(command({"cmd": "get_deadzones"})["gallop_enabled"])
+                self.assertTrue(command({"cmd": "save_deadzones", "data": {
+                    "x": 0, "y": 0, "gallop_enabled": False,
+                }})["ok"])
+                self.assertFalse(calibration.Calibration.load(path).gallop_enabled())
+
     def test_rumble_gain_defaults_persists_and_validates_protocol(self):
         stored = calibration.Calibration()
         link = comms.CompanionLink.__new__(comms.CompanionLink)
@@ -1765,6 +2070,8 @@ class DeadzoneTests(unittest.TestCase):
                     "enabled_inputs": {"reins": True, "stirrup": True},
                     "rumble_limit": 0,
                     "rumble_gain": 100,
+                    "gallop_enabled": False,
+                    "movement_rates": {"acceleration": 100, "deceleration": 100},
                 })
                 self.assertEqual(command({
                     "cmd": "save_deadzones", "id": 2, "data": {"x": 10, "y": 25},

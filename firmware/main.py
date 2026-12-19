@@ -5,7 +5,7 @@ import time
 from controller.calibration import Calibration
 from controller.comms import CompanionLink
 from controller.hid_report import get_reporter
-from controller.rumble import RumbleMotor
+from controller.rumble import GallopEffect, RumbleMotor
 from controller.sensors import Sensors
 import config
 
@@ -15,6 +15,7 @@ def main() -> None:
     sensors = Sensors(calibration)
     reporter = get_reporter()
     rumble = RumbleMotor()
+    gallop = GallopEffect()
     link = CompanionLink(rumble)
 
     print("horse-game-controller firmware started")
@@ -26,7 +27,12 @@ def main() -> None:
             reporter.send(calibrated)
             link.poll(raw, calibrated, calibration, sensors)
             game_level = reporter.feedback.intensity() if reporter._configured else 0
-            rumble.update(game_level, calibration.rumble_limit(), calibration.rumble_gain())
+            tap = any(calibrated["button_" + name] for name in ("a", "b", "x", "y"))
+            gallop_level = gallop.update(
+                calibrated["y"], tap, reporter._configured and calibration.gallop_enabled()
+            )
+            rumble.update(game_level, calibration.rumble_limit(), calibration.rumble_gain(),
+                          gallop_level)
             time.sleep_ms(config.LOOP_INTERVAL_MS)
     finally:
         rumble.stop()

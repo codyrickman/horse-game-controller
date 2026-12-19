@@ -24,13 +24,16 @@ class StirrupTapCalibrationTests(unittest.TestCase):
         )
         self.assertEqual(taps.add_sample([1000, -1000]), 0)
         for _ in range(5):
-            taps.add_sample([1100, -1200])
+            taps.add_sample([1100, -1300])
             count = taps.add_sample([1000, -1000])
         self.assertEqual(count, 5)
         self.assertEqual(taps.result(), {
             "left": {"zero": 1000, "medium": 1200},
             "right": {"zero": -1000, "medium": -1400},
-            "thresholds": {"press": 8192, "release": 4096},
+            "thresholds": {
+                "left": {"press": 4096, "release": 2048},
+                "right": {"press": 6144, "release": 3072},
+            },
         })
 
     def test_requires_both_pressed_together_and_both_released(self):
@@ -106,7 +109,10 @@ class StirrupWizardTests(unittest.TestCase):
         self.assertEqual(save["data"], {
             "left": {"zero": 500, "medium": -500},
             "right": {"zero": 100, "medium": 1100},
-            "thresholds": {"press": 16384, "release": 8192},
+            "thresholds": {
+                "left": {"press": 8192, "release": 4096},
+                "right": {"press": 8192, "release": 4096},
+            },
         })
         panel.handle_message({"cmd": save["cmd"], "id": save["id"], "ok": True})
         restart = panel.link.send.call_args.args[0]
@@ -277,7 +283,8 @@ class ControllerChartWidgetTests(unittest.TestCase):
             {"cmd": "get_deadzones", "id": 1, "ok": True,
              "deadzones": {"x": 10, "y": 5, "yaw": 3}, "rein_axis": "x",
              "stirrup_button": "a", "enabled_inputs": {"reins": True, "stirrup": True},
-             "rumble_limit": 0, "rumble_gain": 100},
+             "rumble_limit": 0, "rumble_gain": 100, "gallop_enabled": False,
+             "movement_rates": {"acceleration": 100, "deceleration": 100}},
             {"raw": {"x": 12, "button_a": False}, "cal": {"x": 12}},
             {"ok": True, "calibration": calibration},
             {"raw": {"x": 34, "button_a": True}, "cal": {"x": 34}},
@@ -460,7 +467,10 @@ class ControllerChartWidgetTests(unittest.TestCase):
                 "data": {
                     "left": {"zero": 500, "medium": -500},
                     "right": {"zero": 100, "medium": 1100},
-                    "thresholds": {"press": 16384, "release": 8192},
+                    "thresholds": {
+                        "left": {"press": 8192, "release": 4096},
+                        "right": {"press": 8192, "release": 4096},
+                    },
                 },
             })
             panel.handle_message({"cmd": "save_stirrups", "id": 6, "ok": True})
@@ -588,7 +598,9 @@ class ControllerChartWidgetTests(unittest.TestCase):
                                   "deadzones": {"x": 10, "y": 20, "yaw": 15},
                                   "rein_axis": "yaw", "stirrup_button": "y",
                                   "enabled_inputs": {"reins": True, "stirrup": False},
-                                  "rumble_limit": 35, "rumble_gain": 100})
+                                  "rumble_limit": 35, "rumble_gain": 100,
+                                  "gallop_enabled": False,
+                                  "movement_rates": {"acceleration": 100, "deceleration": 150}})
             self.root.update()
             self.assertEqual(panel.values["x"].get(), 10)
             self.assertEqual(panel.values["y"].get(), 20)
@@ -598,6 +610,8 @@ class ControllerChartWidgetTests(unittest.TestCase):
             self.assertFalse(panel.enabled_inputs["stirrup"].get())
             self.assertEqual(panel.rumble_limit.get(), "35")
             self.assertEqual(panel.rumble_gain.get(), "100")
+            self.assertEqual(panel.movement_rates["acceleration"].get(), "100")
+            self.assertEqual(panel.movement_rates["deceleration"].get(), "150")
             self.assertIn("Settings loaded.", panel.status.cget("text"))
             panel.update_snapshot({"x": 34000, "y": 1000, "yaw": 35000},
                                   {"x": 32768, "y": 0, "yaw": 32768})
@@ -622,6 +636,9 @@ class ControllerChartWidgetTests(unittest.TestCase):
             panel.enabled_inputs["reins"].set(False)
             panel.rumble_limit.set("65")
             panel.rumble_gain.set("200")
+            panel.gallop_enabled.set(True)
+            panel.movement_rates["acceleration"].set("75")
+            panel.movement_rates["deceleration"].set("250")
             self.root.update()
             self.assertIn("Unsaved", panel.status.cget("text"))
             shaded_after = canvas.coords(canvas.find_all()[1])
@@ -633,7 +650,8 @@ class ControllerChartWidgetTests(unittest.TestCase):
                 "data": {"x": 25, "y": 20, "yaw": 30, "rein_axis": "x",
                          "stirrup_button": "b",
                          "enabled_inputs": {"reins": False, "stirrup": False},
-                         "rumble_limit": 65, "rumble_gain": 200},
+                         "rumble_limit": 65, "rumble_gain": 200, "gallop_enabled": True,
+                         "movement_rates": {"acceleration": 75, "deceleration": 250}},
             })
             self.assertEqual(str(panel.save_button["state"]), "disabled")
             panel.handle_message({"cmd": "save_deadzones", "id": 2, "ok": True})
@@ -643,12 +661,16 @@ class ControllerChartWidgetTests(unittest.TestCase):
                                   "deadzones": {"x": 25, "y": 20, "yaw": 30},
                                   "rein_axis": "x", "stirrup_button": "b",
                                   "enabled_inputs": {"reins": False, "stirrup": False},
-                                  "rumble_limit": 65, "rumble_gain": 200})
+                                  "rumble_limit": 65, "rumble_gain": 200,
+                                  "gallop_enabled": True,
+                                  "movement_rates": {"acceleration": 75, "deceleration": 250}})
             self.assertEqual(panel.values["x"].get(), 25)
             self.assertEqual(panel.values["yaw"].get(), 30)
             self.assertEqual(panel.stirrup_button.get(), "B")
             self.assertFalse(panel.enabled_inputs["reins"].get())
             self.assertEqual(panel.rumble_gain.get(), "200")
+            self.assertTrue(panel.gallop_enabled.get())
+            self.assertEqual(panel.movement_rates["deceleration"].get(), "250")
             panel.test_rumble()
             self.assertEqual(link.send.call_args.args[0],
                              {"cmd": "test_rumble", "id": 4, "data": {"level": 65}})
@@ -675,7 +697,9 @@ class ControllerChartWidgetTests(unittest.TestCase):
                                   "deadzones": {"x": 0, "y": 0, "yaw": 0},
                                   "rein_axis": "x", "stirrup_button": "a",
                                   "enabled_inputs": {"reins": True, "stirrup": True},
-                                  "rumble_limit": 0, "rumble_gain": 100})
+                                  "rumble_limit": 0, "rumble_gain": 100,
+                                  "gallop_enabled": False,
+                                  "movement_rates": {"acceleration": 100, "deceleration": 100}})
             panel.save()
             panel._failed()
             self.assertIn("may have succeeded", panel.status.cget("text"))
@@ -778,7 +802,9 @@ class ControllerChartWidgetTests(unittest.TestCase):
                                   "deadzones": {"x": 0, "y": 0, "yaw": 0},
                                   "rein_axis": "x", "stirrup_button": "a",
                                   "enabled_inputs": {"reins": True, "stirrup": True},
-                                  "rumble_limit": 0, "rumble_gain": 100})
+                                  "rumble_limit": 0, "rumble_gain": 100,
+                                  "gallop_enabled": False,
+                                  "movement_rates": {"acceleration": 100, "deceleration": 100}})
             for value in ("-1", "101", "1.5", ""):
                 panel.rumble_limit.set(value)
                 panel.test_rumble()
@@ -791,6 +817,17 @@ class ControllerChartWidgetTests(unittest.TestCase):
                 self.assertIn("Rumble gain", panel.status.cget("text"))
                 self.assertEqual(link.send.call_count, 1)
             panel.rumble_gain.set("100")
+            for value in ("0", "501", "1.5", ""):
+                panel.movement_rates["deceleration"].set(value)
+                panel.save()
+                self.assertIn("Deceleration rate", panel.status.cget("text"))
+                self.assertEqual(link.send.call_count, 1)
+            panel.movement_rates["deceleration"].set("100")
+            panel.movement_rates["acceleration"].set("501")
+            panel.save()
+            self.assertIn("Acceleration rate", panel.status.cget("text"))
+            self.assertEqual(link.send.call_count, 1)
+            panel.movement_rates["acceleration"].set("100")
             panel.test_rumble()
             panel.handle_message({"cmd": "test_rumble", "id": 2, "ok": False,
                                   "error": "PWM failed"})
@@ -821,6 +858,51 @@ class ControllerChartWidgetTests(unittest.TestCase):
             panel.reset()
             panel.destroy()
 
+    def test_gallop_rejects_missing_or_invalid_controller_setting(self):
+        link = Mock(connected=True)
+        link.send.return_value = True
+        panel = DeadzonePanel(self.root, link)
+        try:
+            for index, value in enumerate((None, 1, "true"), start=1):
+                panel.load()
+                message = {"cmd": "get_deadzones", "id": index, "ok": True,
+                           "deadzones": {"x": 0, "y": 0, "yaw": 0},
+                           "rein_axis": "x", "stirrup_button": "a",
+                           "enabled_inputs": {"reins": True, "stirrup": True},
+                           "rumble_limit": 50, "rumble_gain": 100}
+                if value is not None:
+                    message["gallop_enabled"] = value
+                panel.handle_message(message)
+                self.assertFalse(panel._loaded)
+                self.assertIn("update the firmware" if value is None else "invalid gallop",
+                              panel.status.cget("text"))
+        finally:
+            panel.reset()
+            panel.destroy()
+
+    def test_movement_rates_reject_missing_or_invalid_controller_setting(self):
+        link = Mock(connected=True)
+        link.send.return_value = True
+        panel = DeadzonePanel(self.root, link)
+        try:
+            for index, value in enumerate((None, {}, {"acceleration": 100, "deceleration": True}),
+                                          start=1):
+                panel.load()
+                message = {"cmd": "get_deadzones", "id": index, "ok": True,
+                           "deadzones": {"x": 0, "y": 0, "yaw": 0},
+                           "rein_axis": "x", "stirrup_button": "a",
+                           "enabled_inputs": {"reins": True, "stirrup": True},
+                           "rumble_limit": 50, "rumble_gain": 100, "gallop_enabled": False}
+                if value is not None:
+                    message["movement_rates"] = value
+                panel.handle_message(message)
+                self.assertFalse(panel._loaded)
+                self.assertIn("update the firmware" if value is None else "invalid movement rates",
+                              panel.status.cget("text"))
+        finally:
+            panel.reset()
+            panel.destroy()
+
     def test_deadzone_controls_fit_default_window(self):
         link = Mock(connected=False)
         link.list_ports.return_value = []
@@ -833,9 +915,10 @@ class ControllerChartWidgetTests(unittest.TestCase):
             right = root.winfo_rootx() + root.winfo_width()
             bottom = root.winfo_rooty() + root.winfo_height()
             widgets = (*app.deadzone.sliders.values(), *app.deadzone.canvases.values(),
+                       *app.deadzone.rate_spins.values(),
                        *app.deadzone.axis_buttons, *app.deadzone.input_checks,
                        app.deadzone.tap_select, app.deadzone.rumble_spin, app.deadzone.gain_spin,
-                       app.deadzone.rumble_test,
+                       app.deadzone.rumble_test, app.deadzone.gallop_check,
                        *app.deadzone.readings.values(), app.deadzone.save_button,
                        app.deadzone.load_button, app.deadzone.status)
             for widget in widgets:
