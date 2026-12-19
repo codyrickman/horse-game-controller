@@ -1,13 +1,16 @@
 """Main application window (Tkinter, runs on Windows and Linux)."""
 
 import logging
+import queue
+import threading
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
 import serial
 
 from companion_app.calibration import CalibrationPanel
 from companion_app.deadzone import DeadzonePanel
+from companion_app import firmware_update
 from companion_app.live_view import LiveViewPanel
 from companion_app.serial_link import SerialLink
 
@@ -26,8 +29,14 @@ class App:
         self.root.geometry("640x480")
         self.status = tk.StringVar(value="Disconnected")
         self._connection_active = False
+        self._connected_port: str | None = None
         self._device_error: str | None = None
         self._sensor_errors: dict[int, str] = {}
+        self._update_dialog: tk.Toplevel | None = None
+        self._update_phase: str | None = None
+        self._update_timeout: str | None = None
+        self._update_queue: queue.Queue = queue.Queue()
+        self._update_request_id = 0
 
         self._build_toolbar()
 
@@ -62,6 +71,9 @@ class App:
             side=tk.LEFT, padx=2
         )
         ttk.Button(bar, text="Disconnect", command=self._disconnect).pack(
+            side=tk.LEFT, padx=2
+        )
+        ttk.Button(bar, text="Firmware", command=self._check_firmware).pack(
             side=tk.LEFT, padx=2
         )
 
@@ -100,6 +112,7 @@ class App:
             self.status.set(self.link.last_error or "Connection failed.")
             return
         self._connection_active = True
+        self._connected_port = port
         self.live.reset(connected=True)
         if not self.live.set_streaming(True):
             self._connection_error(self.link.last_error or "Could not start streaming.")
@@ -113,6 +126,7 @@ class App:
             error = self.link.last_error
         self.link.disconnect()
         self._connection_active = False
+        self._connected_port = None
         self._device_error = None
         self._sensor_errors.clear()
         self.live.reset()
@@ -124,6 +138,7 @@ class App:
         LOGGER.error("Controller connection failed: %s", error)
         self.link.disconnect()
         self._connection_active = False
+        self._connected_port = None
         self._sensor_errors.clear()
         self.live.reset()
         self.calibration.reset()
@@ -133,17 +148,163 @@ class App:
     def _controller_restarting(self) -> None:
         self.link.disconnect()
         self._connection_active = False
+        self._connected_port = None
         self._device_error = None
         self._sensor_errors.clear()
         self.live.reset()
         self.deadzone.reset()
         self.status.set("Controller restarting; reconnect when ready.")
 
+    def _check_firmware(self) -> None:
+        if self._update_dialog is not None:
+            return
+        if not self.link.connected or not self._connected_port:
+            messagebox.showwarning("Firmware update", "Connect a controller first.", parent=self.root)
+            return
+        if (self.calibration._rein_pending is not None
+                or self.calibration._stirrup_stage == 4
+                or self.calibration._read_timeout is not None
+                or self.deadzone._pending is not None):
+            messagebox.showwarning("Firmware update", "Wait for the current controller operation to finish.",
+                                   parent=self.root)
+            return
+        self._update_port = self._connected_port
+        self._update_dialog = tk.Toplevel(self.root)
+        self._update_dialog.title("Firmware update")
+        self._update_dialog.transient(self.root)
+        self._update_dialog.protocol("WM_DELETE_WINDOW", self._close)
+        self._update_text = tk.StringVar(value="Reading controller version...")
+        ttk.Label(self._update_dialog, textvariable=self._update_text, padding=20).pack()
+        self._update_dialog.grab_set()
+        self._update_request_id += 1
+        self._update_phase = "version"
+        if not self.link.send({"cmd": "get_version", "id": self._update_request_id}):
+            self._update_error(self.link.last_error or "Could not request the firmware version.")
+            return
+        self._update_timeout = self.root.after(3000, self._version_timeout)
+
+    def _version_timeout(self) -> None:
+        self._update_timeout = None
+        self._update_error("The controller did not respond to the version request.")
+
+    def _handle_version_reply(self, msg: dict) -> bool:
+        if self._update_phase != "version":
+            return False
+        legacy = msg.get("ok") is False and msg.get("error") == "unknown cmd" and "cmd" not in msg
+        if not legacy and (msg.get("cmd"), msg.get("id")) != ("get_version", self._update_request_id):
+            return False
+        if self._update_timeout is not None:
+            self.root.after_cancel(self._update_timeout)
+            self._update_timeout = None
+        if not legacy and msg.get("ok") is not True:
+            self._update_error("Controller version request failed: " + str(msg.get("error", "unknown error")))
+            return True
+        version = None
+        if not legacy and msg.get("version") != "development":
+            version = msg.get("version")
+            try:
+                firmware_update.parse_version(version)
+            except ValueError as error:
+                self._update_error(str(error))
+                return True
+        self._installed_version = version
+        self._start_update_worker("checking", "Checking GitHub releases...", firmware_update.latest_release)
+        return True
+
+    def _start_update_worker(self, phase: str, text: str, function, *args) -> None:
+        self._update_phase = phase
+        self._update_text.set(text)
+
+        def run() -> None:
+            try:
+                result = function(*args)
+            except Exception as error:
+                LOGGER.exception("Firmware %s failed", phase)
+                self._update_queue.put((phase, None, error))
+            else:
+                self._update_queue.put((phase, result, None))
+
+        threading.Thread(target=run, daemon=True).start()
+        self.root.after(100, self._update_worker_result)
+
+    def _update_worker_result(self) -> None:
+        try:
+            phase, result, error = self._update_queue.get_nowait()
+        except queue.Empty:
+            self.root.after(100, self._update_worker_result)
+            return
+        if error is not None:
+            self._update_error(str(error), partial=phase == "flashing")
+            return
+        if phase == "checking":
+            self._update_release = result
+            installed = self._installed_version
+            if installed is not None and firmware_update.parse_version(installed) >= firmware_update.parse_version(result.version):
+                self._finish_update()
+                messagebox.showinfo("Firmware update", f"Firmware {installed} is up to date.",
+                                    parent=self.root)
+                return
+            version_text = (f"Installed version: {installed}." if installed else
+                            "Installed version is unknown; this could be older or newer.")
+            confirmed = messagebox.askyesno(
+                "Install firmware",
+                f"{version_text}\nAvailable version: {result.version}.\n\n"
+                "Firmware files, including customized config.py, will be replaced. "
+                "Saved calibration is preserved, but unsaved changes will be lost. "
+                "Keep the controller connected and powered. Update now?",
+                parent=self._update_dialog,
+            )
+            if not confirmed:
+                self._finish_update()
+                return
+            self._start_update_worker("downloading", "Downloading and validating firmware...",
+                                      firmware_update.download_archive, result)
+        elif phase == "downloading":
+            if not self.link.connected or self._connected_port != self._update_port:
+                self._update_error("Controller disconnected during the download; no firmware was written.")
+                return
+            self._disconnect()
+            self._start_update_worker("flashing", "Writing firmware; do not disconnect the controller...",
+                                      firmware_update.flash, self._update_port, result)
+        elif phase == "flashing":
+            version = self._update_release.version
+            self._finish_update()
+            self.status.set("Firmware copied; reconnect to verify the installed version.")
+            messagebox.showinfo(
+                "Firmware update",
+                f"Firmware {version} was copied and a restart requested. "
+                "Reconnect after the controller reappears and check Firmware again to verify.",
+                parent=self.root,
+            )
+
+    def _finish_update(self) -> None:
+        self._update_phase = None
+        if self._update_timeout is not None:
+            self.root.after_cancel(self._update_timeout)
+            self._update_timeout = None
+        if self._update_dialog is not None:
+            self._update_dialog.grab_release()
+            self._update_dialog.destroy()
+            self._update_dialog = None
+
+    def _update_error(self, error: str, partial: bool = False) -> None:
+        if partial:
+            error += (
+                "\n\nThe controller may contain partially written firmware. "
+                "Keep it powered, close the companion app, and recover using "
+                "scripts/flash_dev.py with an explicit serial port."
+            )
+        self._finish_update()
+        self.status.set("Firmware update failed: " + error.split("\n", 1)[0])
+        messagebox.showerror("Firmware update failed", error, parent=self.root)
+
     def _poll(self) -> None:
         try:
             if self.link.connected:
                 latest = None
                 for msg in self.link.read_messages():
+                    if self._handle_version_reply(msg):
+                        continue
                     self.calibration.handle_message(msg)
                     self.deadzone.handle_message(msg)
                     if not self._connection_active:
@@ -190,6 +351,10 @@ class App:
         self._poll_timer = self.root.after(POLL_INTERVAL_MS, self._poll)
 
     def _close(self) -> None:
+        if self._update_dialog is not None:
+            messagebox.showwarning("Firmware update", "Wait for the firmware operation to finish.",
+                                   parent=self._update_dialog)
+            return
         self.root.after_cancel(self._poll_timer)
         self._disconnect()
         self.root.destroy()

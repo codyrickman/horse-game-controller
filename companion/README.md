@@ -95,6 +95,28 @@ UI tick, and routes calibration replies separately. Calibration reads remain
 asynchronous while streaming. Serial/protocol errors appear in the status bar,
 and disconnected devices clear stale values.
 
+## Update firmware
+
+The Pico must already have MicroPython installed and be running the controller
+firmware. Connect it, then select **Firmware** to check public GitHub releases.
+The app compares numeric firmware versions and asks before installing a newer
+release. Older and development firmware may report an unknown version: the app
+cannot determine whether such a controller is older and warns before offering an
+update. No GitHub token is required.
+
+The update replaces the firmware files, including any customized `config.py`.
+Saved `calibration.json` is not overwritten; unsaved calibration or controls
+changes are lost. Keep the controller powered and connected until the update
+finishes. Files are verified after copying, but updates are not atomic.
+Reconnect after the controller restarts and check **Firmware** again to verify
+the reported version. A failed transfer can leave incomplete firmware; close the
+companion and recover with `scripts/flash_dev.py --port <port>` as described in
+the [firmware flashing instructions](../firmware/README.md#flashing).
+
+The download is checked against GitHub's published size and SHA-256 digest.
+This detects mismatches but is not an independent digital signature. GitHub
+rate limits, network errors, or missing releases are reported in the app.
+
 ## Calibrate the reins
 
 Flash the current firmware, connect the controller, and open **Calibration**:
@@ -238,6 +260,9 @@ permission to publish. The binaries are unsigned and have not been verified
 on every target system; Linux still requires compatible system libraries,
 serial-device permissions, and FUSE to run AppImages normally.
 
+Firmware uses a separate `firmware-v<version>` release and ZIP; see the
+[firmware release instructions](../firmware/README.md#firmware-releases).
+
 ### Standalone applications (no Python installation required)
 
 Use [PyInstaller](https://pyinstaller.org/) in the development environment.
@@ -275,8 +300,9 @@ Linux distribution you intend to support: PyInstaller does not bundle glibc,
 and binaries built on newer systems may not run on older ones. A compatible
 graphical desktop and system libraries are still required.
 
-PyInstaller collects Tkinter/Tcl/Tk and the app's Python dependencies; no new
-plotting libraries are needed. These are portable application folders, not
+PyInstaller collects Tkinter/Tcl/Tk and the app's Python dependencies, including
+mpremote for firmware updates; no separate mpremote executable is needed.
+These are portable application folders, not
 installers. Test each archive on a clean target machine without Python installed:
 launch the app, check Charts with a connected controller, and verify calibration
 read/write and USB serial access. Windows SmartScreen may warn about unsigned
@@ -303,7 +329,7 @@ Python package instead of a standalone executable:
 The existing Hatch configuration creates a `.whl` and `.tar.gz` in `dist/`.
 Recipients install the wheel with `python -m pip install <path-to-wheel.whl>`
 and run `horse-companion` or `python -m companion_app` in their environment.
-Pip installs `pyserial`; Tk support must be provided by their Python/system
+Pip installs `pyserial` and `mpremote`; Tk support must be provided by their Python/system
 installation. Building a wheel does not create a Windows or Linux executable.
 
 ## Layout
