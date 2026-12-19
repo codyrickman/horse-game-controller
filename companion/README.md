@@ -218,6 +218,26 @@ also changes the output produced by a medium-force rein calibration.
 
 ## Build for distribution
 
+### GitHub releases
+
+When a pull request is merged into `main`, the release workflow reads the
+repository-root `COMPANION_APP_VERSION` file. Set it to a numeric
+`MAJOR.MINOR.PATCH` version and include it in the pull request. The workflow
+creates a release tagged `companion-v<version>` with:
+
+- A ZIP containing the companion source and version file.
+- A standalone Windows x86-64 `.exe`.
+- A Linux x86-64 AppImage, built on Ubuntu 22.04.
+
+The source archive's Python package and app metadata are stamped with the
+release version, and both executables are built from that archive. Existing
+releases are skipped rather than replaced; an existing tag without a release
+must be resolved manually. A failed upload may leave a draft release that
+requires manual cleanup before retrying. The workflow needs `contents: write`
+permission to publish. The binaries are unsigned and have not been verified
+on every target system; Linux still requires compatible system libraries,
+serial-device permissions, and FUSE to run AppImages normally.
+
 ### Standalone applications (no Python installation required)
 
 Use [PyInstaller](https://pyinstaller.org/) in the development environment.
