@@ -6,6 +6,7 @@ and can stream live sensor data.
 
 Protocol (newline-delimited JSON):
   {"cmd": "ping"}                         -> {"ok": true, "pong": true}
+  {"cmd": "get_version"}                  -> firmware release version
   {"cmd": "stream", "enable": true}       -> live {"raw": ..., "cal": ...} frames
   {"cmd": "get_calibration"}              -> {"ok": true, "calibration": {...}}
   {"cmd": "set_calibration", "data": {}}  -> {"ok": true}
@@ -27,6 +28,7 @@ import config
 import json
 import sys
 import time
+from controller.version import VERSION
 
 try:
     import select
@@ -69,6 +71,9 @@ class CompanionLink:
         cmd = msg.get("cmd")
         if cmd == "ping":
             print(json.dumps({"ok": True, "pong": True}))
+        elif cmd == "get_version":
+            print(json.dumps({"cmd": cmd, "id": msg.get("id"), "ok": True,
+                              "version": VERSION}))
         elif cmd == "stream":
             self.streaming = bool(msg.get("enable"))
             print(json.dumps({"ok": True}))

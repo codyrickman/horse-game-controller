@@ -1,0 +1,284 @@
+name: Release companion app
+
+on:
+  pull_request_target:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.version.outputs.commit }}
+      publish: ${{ steps.release.outputs.publish }}
+    steps:
+      - name: Check out the merged commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          persist-credentials: false
+
+      - name: Validate version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(cat COMPANION_APP_VERSION)"
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::COMPANION_APP_VERSION must contain a numeric MAJOR.MINOR.PATCH version."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=companion-v$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Check for an existing release or tag
+        id: release
+        uses: actions/github-script@v7
+        env:
+          TAG_NAME: ${{ steps.version.outputs.tag }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const tag = process.env.TAG_NAME;
+            try {
+              await github.rest.repos.getReleaseByTag({ owner, repo, tag });
+              core.notice(`Release ${tag} already exists; skipping.`);
+              core.setOutput("publish", "false");
+              return;
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            try {
+              await github.rest.git.getRef({ owner, repo, ref: `tags/${tag}` });
+              throw new Error(`Tag ${tag} exists without a release; resolve it before publishing.`);
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            core.setOutput("publish", "true");
+
+      - name: Prepare versioned source archive
+        if: steps.release.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir source
+          git archive --format=tar HEAD companion COMPANION_APP_VERSION | tar -xf - -C source
+          project=source/companion/pyproject.toml
+          package=source/companion/src/companion_app/__init__.py
+          [[ "$(grep -c '^version = ' "$project")" == 1 ]]
+          [[ "$(grep -c '^__version__ = ' "$package")" == 1 ]]
+          sed -i "s/^version = \".*\"$/version = \"$VERSION\"/" "$project"
+          sed -i "s/^__version__ = \".*\"$/__version__ = \"$VERSION\"/" "$package"
+          grep -Fx "version = \"$VERSION\"" "$project"
+          grep -Fx "__version__ = \"$VERSION\"" "$package"
+          (cd source && zip -qr "../HorseControllerCompanion-$VERSION-source.zip" \
+            companion COMPANION_APP_VERSION)
+
+      - name: Upload source archive
+        if: steps.release.outputs.publish == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: companion-source
+          path: HorseControllerCompanion-${{ steps.version.outputs.version }}-source.zip
+          if-no-files-found: error
+
+  windows:
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: companion-source
+          path: source
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: x64
+      - name: Build Windows executable
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive "source/HorseControllerCompanion-$env:VERSION-source.zip" -DestinationPath stage
+          python -m pip install 'pyinstaller==6.22.3' ./stage/companion
+          if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed." }
+          python -m PyInstaller --noconfirm --clean --onefile --windowed `
+            --name HorseControllerCompanion --paths stage/companion/src `
+            stage/companion/src/companion_app/__main__.py
+          if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed." }
+          Move-Item dist/HorseControllerCompanion.exe "HorseControllerCompanion-$env:VERSION-windows-x86_64.exe"
+      - name: Smoke-test Windows startup
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $process = Start-Process "./HorseControllerCompanion-$env:VERSION-windows-x86_64.exe" -PassThru
+          try {
+            if ($process.WaitForExit(15000)) {
+              throw "Companion exited during startup with code $($process.ExitCode)."
+            }
+          } finally {
+            if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: companion-windows
+          path: HorseControllerCompanion-${{ needs.prepare.outputs.version }}-windows-x86_64.exe
+          if-no-files-found: error
+
+  linux:
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: companion-source
+          path: source
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: x64
+      - name: Install build dependencies
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth xdotool librsvg2-bin
+          unzip -q "source/HorseControllerCompanion-$VERSION-source.zip" -d stage
+          python -m pip install 'pyinstaller==6.22.3' ./stage/companion
+          python -c 'import tkinter, serial'
+      - name: Build Linux application
+        run: |
+          set -euo pipefail
+          python -m PyInstaller --noconfirm --clean --onefile \
+            --name HorseControllerCompanion --paths stage/companion/src \
+            stage/companion/src/companion_app/__main__.py
+          mkdir -p AppDir/usr/bin
+          cp dist/HorseControllerCompanion AppDir/usr/bin/
+          cp stage/companion/appimage/* AppDir/
+          rsvg-convert -w 256 -h 256 AppDir/horse-controller-companion.svg \
+            -o AppDir/horse-controller-companion.png
+          chmod +x AppDir/AppRun
+      - name: Build AppImage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          digest="$(gh api repos/AppImage/appimagetool/releases/tags/continuous \
+            --jq '.assets[] | select(.name == "appimagetool-x86_64.AppImage") | .digest')"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          curl --fail --location --retry 3 \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage \
+            --output "$RUNNER_TEMP/appimagetool"
+          printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/appimagetool" | sha256sum --check
+          runtime_digest="$(gh api repos/AppImage/type2-runtime/releases/tags/continuous \
+            --jq '.assets[] | select(.name == "runtime-x86_64") | .digest')"
+          [[ "$runtime_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          curl --fail --location --retry 3 \
+            https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64 \
+            --output "$RUNNER_TEMP/appimage-runtime"
+          printf '%s  %s\n' "${runtime_digest#sha256:}" "$RUNNER_TEMP/appimage-runtime" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$RUNNER_TEMP/appimagetool" \
+            --runtime-file "$RUNNER_TEMP/appimage-runtime" \
+            AppDir "HorseControllerCompanion-$VERSION-linux-x86_64.AppImage"
+          chmod +x "HorseControllerCompanion-$VERSION-linux-x86_64.AppImage"
+      - name: Smoke-test Linux startup
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          xvfb-run -a bash -c '
+            set -euo pipefail
+            APPIMAGE_EXTRACT_AND_RUN=1 "$1" > startup.log 2>&1 &
+            pid=$!
+            trap "kill $pid 2>/dev/null || true; wait $pid 2>/dev/null || true" EXIT
+            for attempt in {1..30}; do
+              if xdotool search --onlyvisible --name "^Horse Game Controller Companion$" > /dev/null; then
+                exit 0
+              fi
+              if ! kill -0 "$pid" 2>/dev/null; then break; fi
+              sleep 1
+            done
+            cat startup.log
+            echo "::error::Companion window did not appear."
+            exit 1
+          ' _ "./HorseControllerCompanion-$VERSION-linux-x86_64.AppImage"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: companion-linux
+          path: HorseControllerCompanion-${{ needs.prepare.outputs.version }}-linux-x86_64.AppImage
+          if-no-files-found: error
+
+  publish:
+    needs: [prepare, windows, linux]
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    concurrency:
+      group: companion-release-${{ needs.prepare.outputs.version }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: companion-*
+          path: assets
+          merge-multiple: true
+      - name: Recheck release and tag
+        id: release
+        uses: actions/github-script@v7
+        env:
+          TAG_NAME: ${{ needs.prepare.outputs.tag }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const tag = process.env.TAG_NAME;
+            try {
+              await github.rest.repos.getReleaseByTag({ owner, repo, tag });
+              core.notice(`Release ${tag} already exists; skipping.`);
+              core.setOutput("publish", "false");
+              return;
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            try {
+              await github.rest.git.getRef({ owner, repo, ref: `tags/${tag}` });
+              throw new Error(`Tag ${tag} exists without a release; resolve it before publishing.`);
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            core.setOutput("publish", "true");
+      - name: Publish release
+        if: steps.release.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" \
+            "assets/HorseControllerCompanion-$VERSION-source.zip" \
+            "assets/HorseControllerCompanion-$VERSION-windows-x86_64.exe" \
+            "assets/HorseControllerCompanion-$VERSION-linux-x86_64.AppImage" \
+            --target "$COMMIT" --title "Companion $VERSION" \
+            --notes "Companion app $VERSION. The source ZIP includes the versioned companion source." \
+            --draft
+          gh release edit "$TAG" --draft=false
