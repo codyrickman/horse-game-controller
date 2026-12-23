@@ -52,9 +52,10 @@ def descriptors(data):
         offset += length
 
 
-def state(x=32768, y=32768, a=False, b=False, x_button=False, y_button=False, yaw=32768):
+def state(x=32768, y=32768, a=False, b=False, x_button=False, y_button=False,
+          yaw=32768, rx=32768, ry=32768):
     return {
-        "x": x, "y": y, "yaw": yaw, "button_a": a, "button_b": b,
+        "x": x, "y": y, "yaw": yaw, "rx": rx, "ry": ry, "button_a": a, "button_b": b,
         "button_x": x_button, "button_y": y_button,
     }
 
@@ -117,7 +118,7 @@ class UsbGamepadTests(unittest.TestCase):
                                  len(hid_report.REPORT_DESCRIPTOR))
                 self.assertEqual(added[2][2], 0x80 | endpoint)
                 self.assertEqual(added[2][3], 3)
-                self.assertEqual(struct.unpack_from("<H", added[2], 4)[0], 8)
+                self.assertEqual(struct.unpack_from("<H", added[2], 4)[0], 12)
                 builtin_endpoints = {
                     desc[2] for desc in descriptors(driver.desc_cfg) if desc[1] == 5
                 }
@@ -156,25 +157,25 @@ class UsbGamepadTests(unittest.TestCase):
                 usages = []
             offset += length + 1
         self.assertEqual(collection, (1, 5, 1))
-        self.assertEqual(inputs[0], (1, 16, 3, 0, 65535, 2, [0x30, 0x31, 0x35]))
+        self.assertEqual(inputs[0], (1, 16, 5, 0, 65535, 2, [0x30, 0x31, 0x35, 0x33, 0x34]))
         self.assertEqual(inputs[1][:6], (9, 1, 4, 0, 1, 2))
         self.assertEqual(inputs[2][1:3], (4, 1))
         self.assertEqual(inputs[2][5] & 1, 1)
-        self.assertEqual(sum(item[1] * item[2] for item in inputs), 56)
-        self.assertEqual(len(hid_report.pack_report(state())), 7)
+        self.assertEqual(sum(item[1] * item[2] for item in inputs), 88)
+        self.assertEqual(len(hid_report.pack_report(state())), 11)
 
     def test_packs_extremes_and_independent_buttons_with_zero_padding(self):
         self.assertEqual(hid_report.pack_report(state(0, 65535, True, yaw=123)),
-                         b"\0\0\xff\xff{\0\x01")
-        self.assertEqual(struct.unpack("<HHHB", hid_report.pack_report(state(a=False, b=True))),
-                         (32768, 32768, 32768, 2))
-        self.assertEqual(struct.unpack("<HHHB", hid_report.pack_report(state(x_button=True))),
-                         (32768, 32768, 32768, 4))
-        self.assertEqual(struct.unpack("<HHHB", hid_report.pack_report(state(y_button=True))),
-                         (32768, 32768, 32768, 8))
-        self.assertEqual(struct.unpack("<HHHB", hid_report.pack_report(
+                         b"\0\0\xff\xff{\0\x00\x80\x00\x80\x01")
+        self.assertEqual(struct.unpack("<HHHHHB", hid_report.pack_report(state(a=False, b=True))),
+                         (32768, 32768, 32768, 32768, 32768, 2))
+        self.assertEqual(struct.unpack("<HHHHHB", hid_report.pack_report(state(x_button=True))),
+                         (32768, 32768, 32768, 32768, 32768, 4))
+        self.assertEqual(struct.unpack("<HHHHHB", hid_report.pack_report(state(y_button=True))),
+                         (32768, 32768, 32768, 32768, 32768, 8))
+        self.assertEqual(struct.unpack("<HHHHHB", hid_report.pack_report(
             state(-20, 70000, True, True, True, True, yaw=70000)
-        )), (0, 65535, 65535, 15))
+        )), (0, 65535, 65535, 32768, 32768, 15))
 
     def test_rejects_invalid_report_values_explicitly(self):
         for value in (False, 0.5, float("nan"), "123"):
@@ -182,6 +183,10 @@ class UsbGamepadTests(unittest.TestCase):
                 hid_report.pack_report(state(x=value))
             with self.subTest(yaw=value), self.assertRaises(ValueError):
                 hid_report.pack_report(state(yaw=value))
+            with self.subTest(rx=value), self.assertRaises(ValueError):
+                hid_report.pack_report(state(rx=value))
+            with self.subTest(ry=value), self.assertRaises(ValueError):
+                hid_report.pack_report(state(ry=value))
         for name in ("button_a", "button_b", "button_x", "button_y"):
             invalid = state()
             invalid[name] = 1
@@ -194,8 +199,8 @@ class UsbGamepadTests(unittest.TestCase):
         self.assertEqual(self.request(0x81, 6, 0x2200, 7), hid_report.REPORT_DESCRIPTOR[:7])
         self.assertEqual(self.request(0x81, 6, 0x2100, 9), hid_report.HID_DESCRIPTOR)
         self.reporter.send(state(100, 200, True))
-        self.assertEqual(self.request(0xA1, 1, 0x0101, 8),
-                         b"\x01" + struct.pack("<HHHB", 100, 200, 32768, 1))
+        self.assertEqual(self.request(0xA1, 1, 0x0101, 12),
+                         b"\x01" + struct.pack("<HHHHHB", 100, 200, 32768, 32768, 32768, 1))
         self.assertTrue(self.request(0x21, 0x0A, 0x0200))
         self.assertEqual(self.reporter.idle_rate, 0)
         self.assertTrue(self.request(0x21, 0x0A, 0x0200, stage=3))
@@ -256,24 +261,26 @@ class UsbGamepadTests(unittest.TestCase):
         self.assertTrue(self.reporter.send(state(100, 200)))
         submitted = self.usb.submit_xfer.call_args.args[1]
         self.assertFalse(self.reporter.send(state(300, 400, True)))
-        self.assertEqual(submitted, b"\x01" + struct.pack("<HHHB", 100, 200, 32768, 0))
+        self.assertEqual(submitted, b"\x01" + struct.pack(
+            "<HHHHHB", 100, 200, 32768, 32768, 32768, 0
+        ))
         self.usb.submit_xfer.assert_called_once()
-        self.assertTrue(self.reporter.transfer_complete(self.reporter.endpoint, 0, 8))
+        self.assertTrue(self.reporter.transfer_complete(self.reporter.endpoint, 0, 12))
         self.assertTrue(self.reporter.send(state(300, 400, True)))
         self.assertEqual(self.usb.submit_xfer.call_args.args[1],
-                         b"\x01" + struct.pack("<HHHB", 300, 400, 32768, 1))
+                         b"\x01" + struct.pack("<HHHHHB", 300, 400, 32768, 32768, 32768, 1))
 
     def test_honors_idle_rate_and_sends_changed_state_without_waiting(self):
         self.open()
         self.reporter.send(state())
-        self.reporter.transfer_complete(self.reporter.endpoint, 0, 8)
+        self.reporter.transfer_complete(self.reporter.endpoint, 0, 12)
         self.assertFalse(self.reporter.send(state()))
         self.request(0x21, 0x0A, 0x0200, stage=3)
         self.clock = 7
         self.assertFalse(self.reporter.send(state()))
         self.clock = 8
         self.assertTrue(self.reporter.send(state()))
-        self.reporter.transfer_complete(self.reporter.endpoint, 0, 8)
+        self.reporter.transfer_complete(self.reporter.endpoint, 0, 12)
         self.assertTrue(self.reporter.send(state(a=True)))
 
     def test_reset_clears_pending_transfer_and_reenumeration_resends_state(self):
@@ -340,12 +347,15 @@ class UsbGamepadTests(unittest.TestCase):
         link = Mock()
         motor = Mock()
         gallop = Mock()
+        camera = Mock()
+        camera.update.return_value = 49152
         gallop.update.return_value = 12000
         namespace = runpy.run_path(str(ROOT / "firmware/main.py"))
         with (
             patch.object(hid_report, "_reporter", self.reporter),
             patch.dict(namespace["main"].__globals__, {
                 "Sensors": lambda loaded: sensors,
+                "BootselCameraFlick": lambda: camera,
                 "Calibration": calibration_type,
                 "CompanionLink": lambda rumble: link,
                 "RumbleMotor": lambda: motor,
@@ -357,11 +367,49 @@ class UsbGamepadTests(unittest.TestCase):
         ):
             namespace["main"]()
         self.assertEqual(self.usb.submit_xfer.call_args.args[1],
-                         b"\x01" + struct.pack("<HHHB", 100, 200, 32768, 1))
+                         b"\x01" + struct.pack("<HHHHHB", 100, 200, 32768, 49152, 32768, 1))
+        camera.update.assert_called_once_with()
         link.poll.assert_called_once_with(snapshot, snapshot, calibration, sensors)
         gallop.update.assert_called_once_with(200, True, True)
         motor.update.assert_called_once_with(0, 40, 200, 12000)
         motor.stop.assert_called_once_with()
+
+    def test_bootsel_flick_is_debounced_once_per_press(self):
+        rp2 = ModuleType("rp2")
+        button = Mock(return_value=0)
+        rp2.bootsel_button = button
+        with patch.dict(sys.modules, {"rp2": rp2}):
+            camera = sensors.BootselCameraFlick()
+            self.assertEqual(camera.update(), 32768)
+            button.return_value = 1
+            self.clock = 1
+            self.assertEqual(camera.update(), 32768)
+            self.clock = 20
+            self.assertEqual(camera.update(), 32768)
+            self.clock = 21
+            self.assertEqual(camera.update(), 49152)
+            self.clock = 120
+            self.assertEqual(camera.update(), 49152)
+            self.clock = 121
+            self.assertEqual(camera.update(), 32768)
+            self.clock = 500
+            self.assertEqual(camera.update(), 32768)
+            button.return_value = 0
+            self.clock = 510
+            self.assertEqual(camera.update(), 32768)
+            self.clock = 530
+            self.assertEqual(camera.update(), 32768)
+            button.return_value = 1
+            self.clock = 540
+            self.assertEqual(camera.update(), 32768)
+            self.clock = 560
+            rx = camera.update()
+            self.assertEqual(rx, 49152)
+            report = hid_report.pack_report(calibration.Calibration().apply(
+                state(yaw=40960, rx=rx)
+            ))
+            self.assertEqual(struct.unpack("<HHHHHB", report),
+                             (32768, 32768, 40960, 49152, 32768, 0))
 
     def test_sensor_reads_each_load_cell(self):
         positive, negative, stirrup = Mock(), Mock(), Mock()
@@ -386,9 +434,8 @@ class UsbGamepadTests(unittest.TestCase):
                          (3, 3, 3))
         self.assertEqual(stirrup_right.read.call_count, 3)
         self.assertEqual(
-            [struct.unpack("<HHHB", hid_report.pack_report(sample)) for sample in snapshots],
-            [(33002, 32768, 32768, 0), (33002, 32768, 32768, 0),
-             (33002, 32768, 32768, 0)],
+            [struct.unpack("<HHHHHB", hid_report.pack_report(sample)) for sample in snapshots],
+            [(33002, 32768, 32768, 32768, 32768, 0)] * 3,
         )
 
     def test_stirrups_sum_for_y_but_taps_use_individual_forces(self):
@@ -668,11 +715,16 @@ class UsbGamepadTests(unittest.TestCase):
             sensor = sensors.Sensors()
             snapshots = [sensor.read() for _ in range(9)]
         self.assertEqual(
-            [struct.unpack("<HHHB", hid_report.pack_report(sample)) for sample in snapshots],
-            [(32768, 32768, 32768, 0), (65535, 32768, 32768, 0), (0, 32768, 32768, 0),
-             (32768, 32768, 32768, 0), (65535, 32768, 32768, 0),
-             (32768, 32768, 32768, 0), (40960, 32768, 32768, 0),
-             (24576, 32768, 32768, 0), (32768, 32768, 32768, 0)],
+            [struct.unpack("<HHHHHB", hid_report.pack_report(sample)) for sample in snapshots],
+            [(32768, 32768, 32768, 32768, 32768, 0),
+             (65535, 32768, 32768, 32768, 32768, 0),
+             (0, 32768, 32768, 32768, 32768, 0),
+             (32768, 32768, 32768, 32768, 32768, 0),
+             (65535, 32768, 32768, 32768, 32768, 0),
+             (32768, 32768, 32768, 32768, 32768, 0),
+             (40960, 32768, 32768, 32768, 32768, 0),
+             (24576, 32768, 32768, 32768, 32768, 0),
+             (32768, 32768, 32768, 32768, 32768, 0)],
         )
 
     def test_rein_axis_switch_applies_immediately_and_keeps_y_braking(self):
@@ -704,8 +756,8 @@ class UsbGamepadTests(unittest.TestCase):
             raw = device.read()
             self.assertEqual((raw["x"], raw["yaw"]), (32768, 40960))
             calibrated = stored.apply(raw)
-            self.assertEqual(struct.unpack("<HHHB", hid_report.pack_report(calibrated)),
-                             (32768, 32768, 38230, 0))
+            self.assertEqual(struct.unpack("<HHHHHB", hid_report.pack_report(calibrated)),
+                             (32768, 32768, 38230, 32768, 32768, 0))
             right.read.return_value, left.read.return_value = 0, 8192
             self.assertEqual(device.read()["yaw"], 24576)
             stirrup.read.return_value = 32768
@@ -758,8 +810,8 @@ class UsbGamepadTests(unittest.TestCase):
             held_y = device.read()["y"]
             self.clock += 1000
             snapshot = device.read()
-            self.assertEqual((snapshot["x"], snapshot["yaw"], snapshot["y"]),
-                             (32768, 32768, held_y))
+            self.assertEqual((snapshot["x"], snapshot["yaw"]), (32768, 32768))
+            self.assertGreater(snapshot["y"], held_y)
             self.assertEqual(device.rein_readings(), {"left": 200, "right": 100})
             self.assertEqual(device.stirrup_reading(), 300)
             self.assertEqual((right.read.call_count, left.read.call_count, stirrup.read.call_count),
@@ -927,7 +979,113 @@ class UsbGamepadTests(unittest.TestCase):
             stirrup.read.return_value = 0
             self.assertFalse(device.read()["button_a"])
 
-    def test_stirrup_and_reins_change_y_over_time_and_hold_on_release(self):
+    def test_y_coasts_to_walk_in_twenty_seconds_then_reins_stop_it(self):
+        right, left, stirrup = Mock(), Mock(), Mock()
+        right.read.return_value = left.read.return_value = 0
+        stirrup.read.return_value = 32768
+        with (
+            patch.object(sensors, "ADC", Mock()),
+            patch.object(sensors, "HX711", Mock(
+                side_effect=(right, left, stirrup, idle_load_cell())
+            )),
+        ):
+            device = sensors.Sensors()
+            self.clock += 1000
+            full_y = device.read()["y"]
+            self.assertEqual(full_y, 0)
+            full_rumble = rumble.GallopEffect().update(full_y, False, True)
+            stirrup.read.return_value = 0
+            for _ in range(10000):
+                self.clock += 1
+                halfway = device.read()["y"]
+            self.assertEqual(halfway, 9011)
+            half_rumble = rumble.GallopEffect().update(halfway, False, True)
+            self.assertGreater(full_rumble, half_rumble)
+            self.assertGreater(half_rumble, 0)
+            for _ in range(10000):
+                self.clock += 1
+                walking = device.read()["y"]
+            self.assertEqual(walking, 18022)
+            self.assertGreater(rumble.GallopEffect().update(walking, False, True), 0)
+            self.clock += 10000
+            self.assertEqual(device.read()["y"], 18022)
+            right.read.return_value = left.read.return_value = 18022
+            self.clock += 250
+            self.assertEqual(device.read()["y"], 22118)
+            right.read.return_value = left.read.return_value = 0
+            self.clock += 1000
+            self.assertEqual(device.read()["y"], 22118)
+            right.read.return_value = left.read.return_value = 18022
+            self.clock += 1000
+            self.assertEqual(device.read()["y"], 32768)
+            right.read.return_value = left.read.return_value = 0
+            self.clock += 1000
+            self.assertEqual(device.read()["y"], 32768)
+
+    def test_coasting_walk_level_accounts_for_y_deadzone(self):
+        stored = calibration.Calibration({"deadzones": {"x": 0, "y": 50, "yaw": 0}})
+        right, left, stirrup = Mock(), Mock(), Mock()
+        right.read.return_value = left.read.return_value = 0
+        stirrup.read.return_value = 32768
+        with (
+            patch.object(sensors, "ADC", Mock()),
+            patch.object(sensors, "HX711", Mock(
+                side_effect=(right, left, stirrup, idle_load_cell())
+            )),
+        ):
+            device = sensors.Sensors(stored)
+            self.clock += 1000
+            device.read()
+            stirrup.read.return_value = 0
+            self.clock += 20000
+            walking = stored.apply(device.read())["y"]
+            self.assertEqual(walking, 18022)
+            self.assertGreater(rumble.GallopEffect().update(walking, False, True), 0)
+
+    def test_coasting_enable_and_duration_apply_immediately(self):
+        stored = calibration.Calibration({
+            "coasting": {"enabled": False, "duration_seconds": 10},
+        })
+        right, left, stirrup = Mock(), Mock(), Mock()
+        right.read.return_value = left.read.return_value = 0
+        stirrup.read.return_value = 32768
+        with (
+            patch.object(sensors, "ADC", Mock()),
+            patch.object(sensors, "HX711", Mock(
+                side_effect=(right, left, stirrup, idle_load_cell())
+            )),
+        ):
+            device = sensors.Sensors(stored)
+            self.clock += 1000
+            self.assertEqual(device.read()["y"], 0)
+            stirrup.read.return_value = 0
+            self.clock += 20000
+            self.assertEqual(device.read()["y"], 0)
+            stored.data["coasting"]["enabled"] = True
+            self.clock += 5000
+            self.assertEqual(device.read()["y"], 9011)
+            self.clock += 5000
+            self.assertEqual(device.read()["y"], 18022)
+
+    def test_held_stirrup_accelerates_without_coasting(self):
+        right, left, stirrup = Mock(), Mock(), Mock()
+        right.read.return_value = left.read.return_value = 0
+        stirrup.read.return_value = 32768
+        with (
+            patch.object(sensors, "ADC", Mock()),
+            patch.object(sensors, "HX711", Mock(
+                side_effect=(right, left, stirrup, idle_load_cell())
+            )),
+        ):
+            device = sensors.Sensors()
+            self.clock += 500
+            self.assertEqual(device.read()["y"], 16384)
+            self.clock += 500
+            self.assertEqual(device.read()["y"], 0)
+            self.clock += 1000
+            self.assertEqual(device.read()["y"], 0)
+
+    def test_stirrup_and_reins_change_y_over_time_and_coast_on_release(self):
         rp2 = ModuleType("rp2")
         rp2.bootsel_button = lambda: 0
         right, left, stirrup = Mock(), Mock(), Mock()
@@ -950,13 +1108,13 @@ class UsbGamepadTests(unittest.TestCase):
             self.assertEqual(device.read()["y"], 0)
             stirrup.read.return_value = 0
             self.clock += 1000
-            self.assertEqual(device.read()["y"], 0)
+            self.assertEqual(device.read()["y"], 902)
             right.read.return_value = left.read.return_value = 18022
             self.clock += 1000
-            self.assertEqual(device.read()["y"], 16384)
+            self.assertEqual(device.read()["y"], 17286)
             left.read.return_value = 0
             self.clock += 1000
-            self.assertEqual(device.read()["y"], 16384)
+            self.assertEqual(device.read()["y"], 18022)
             left.read.return_value = 18022
             self.clock += 5000
             self.assertEqual(device.read()["y"], 32768)
@@ -1071,16 +1229,39 @@ class UsbGamepadTests(unittest.TestCase):
         calibrated = calibration.Calibration().apply(raw)
         self.assertEqual(raw["y"], 16384)
         self.assertEqual(calibrated["y"], 16384)
-        self.assertEqual(struct.unpack("<HHHB", hid_report.pack_report(calibrated))[1], 16384)
+        self.assertEqual(struct.unpack("<HHHHHB", hid_report.pack_report(calibrated))[1], 16384)
 
     def test_desktop_sensor_snapshot_includes_unpressed_buttons(self):
         with patch.object(sensors, "ADC", None):
             snapshot = sensors.Sensors().read()
         self.assertTrue(all(not snapshot["button_" + name] for name in ("a", "b", "x", "y")))
-        self.assertEqual(hid_report.pack_report(snapshot), bytes(7))
+        self.assertEqual(hid_report.pack_report(snapshot),
+                         struct.pack("<HHHHHB", 0, 0, 0, 32768, 32768, 0))
 
 
 class RumbleMotorTests(unittest.TestCase):
+    def test_walking_gallop_has_sustainable_pulses_within_limit(self):
+        clock = [0]
+        pwm, pin = Mock(), Mock()
+        pin.OUT = 1
+        with (
+            patch.object(rumble, "Pin", pin),
+            patch.object(rumble, "PWM", Mock(return_value=pwm)),
+            patch.object(rumble.time, "ticks_ms", lambda: clock[0], create=True),
+            patch.object(rumble.time, "ticks_diff", lambda a, b: a - b, create=True),
+        ):
+            effect = rumble.GallopEffect()
+            motor = rumble.RumbleMotor()
+            walking = effect.update(18022, False, True)
+            self.assertEqual(walking, 60 * 65535 // 100)
+            motor.update(limit=100, gallop_level=walking)
+            pwm.duty_u16.assert_called_with(60 * 65535 // 100)
+            motor.update(limit=40, gallop_level=walking)
+            pwm.duty_u16.assert_called_with(40 * 65535 // 100)
+            clock[0] = 300
+            self.assertEqual(effect.update(18022, False, True), 0)
+            self.assertEqual(effect.update(32768, False, True), 0)
+
     def test_gallop_follows_deceleration_even_with_recent_taps(self):
         clock = [0]
         with (
@@ -1564,7 +1745,7 @@ class HX711Tests(unittest.TestCase):
             self.clock = 500
             self.assertEqual(device.read()["y"], 16384)
             self.clock = sensors.config.HX711_TIMEOUT_MS
-            self.assertEqual(device.read()["y"], 16384)
+            self.assertEqual(device.read()["y"], 16835)
             self.assertIsNone(device.stirrup_reading())
 
 
@@ -1777,6 +1958,51 @@ class ReinProtocolTests(unittest.TestCase):
 
 
 class DeadzoneTests(unittest.TestCase):
+    def test_coasting_settings_default_persist_and_validate(self):
+        stored = calibration.Calibration()
+        link = comms.CompanionLink.__new__(comms.CompanionLink)
+
+        def command(message):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                link._handle(json.dumps(message), stored, Mock())
+            return json.loads(output.getvalue())
+
+        self.assertEqual(command({"cmd": "get_deadzones"})["coasting"],
+                         {"enabled": True, "duration_seconds": 20})
+        settings = {"enabled": False, "duration_seconds": 30}
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "calibration.json")
+            with patch.object(comms.config, "CALIBRATION_FILE", path):
+                self.assertTrue(command({"cmd": "save_deadzones", "data": {
+                    "x": 0, "y": 0, "coasting": settings,
+                }})["ok"])
+                self.assertEqual(calibration.Calibration.load(path).coasting(), settings)
+                self.assertTrue(command({"cmd": "save_deadzones", "data": {
+                    "x": 0, "y": 0,
+                }})["ok"])
+                for bad in (None, {}, {"enabled": 1, "duration_seconds": 20},
+                            {"enabled": True, "duration_seconds": True},
+                            {"enabled": True, "duration_seconds": 0},
+                            {"enabled": True, "duration_seconds": 3601}):
+                    with self.subTest(value=bad):
+                        self.assertFalse(command({"cmd": "save_deadzones", "data": {
+                            "x": 0, "y": 0, "coasting": bad,
+                        }})["ok"])
+                        self.assertFalse(command({"cmd": "set_calibration", "data": {
+                            "coasting": bad,
+                        }})["ok"])
+                        self.assertEqual(calibration.Calibration.load(path).coasting(), settings)
+                        self.assertEqual(stored.coasting(), settings)
+                for seconds in (1, 3600):
+                    with self.subTest(seconds=seconds):
+                        boundary = {"enabled": True, "duration_seconds": seconds}
+                        self.assertTrue(command({"cmd": "save_deadzones", "data": {
+                            "x": 0, "y": 0, "coasting": boundary,
+                        }})["ok"])
+                        self.assertEqual(command({"cmd": "get_deadzones"})["coasting"], boundary)
+                        self.assertEqual(calibration.Calibration.load(path).coasting(), boundary)
+
     def test_movement_rates_persist_validate_and_default(self):
         stored = calibration.Calibration()
         link = comms.CompanionLink.__new__(comms.CompanionLink)
@@ -2077,6 +2303,7 @@ class DeadzoneTests(unittest.TestCase):
                     "rumble_gain": 100,
                     "gallop_enabled": False,
                     "movement_rates": {"acceleration": 100, "deceleration": 100},
+                    "coasting": {"enabled": True, "duration_seconds": 20},
                 })
                 self.assertEqual(command({
                     "cmd": "save_deadzones", "id": 2, "data": {"x": 10, "y": 25},
@@ -2086,9 +2313,9 @@ class DeadzoneTests(unittest.TestCase):
                 self.assertEqual(loaded.rein_calibration(), reins)
                 self.assertEqual(stored.apply(state(32768, 32768 + 8191))["y"], 32768)
                 self.assertEqual(
-                    struct.unpack("<HHHB", hid_report.pack_report(stored.apply(
+                    struct.unpack("<HHHHHB", hid_report.pack_report(stored.apply(
                         state(29492, 40959, a=True)
-                    ))), (32768, 32768, 32768, 1),
+                    ))), (32768, 32768, 32768, 32768, 32768, 1),
                 )
                 for bad in (-1, 100, True, 2.5, None):
                     with self.subTest(value=bad):

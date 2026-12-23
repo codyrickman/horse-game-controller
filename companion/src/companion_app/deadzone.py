@@ -30,9 +30,8 @@ class DeadzonePanel(ttk.Frame):
         self.rate_spins: dict[str, tk.Spinbox] = {}
 
         ttk.Label(
-            self, text="Set the neutral region as a percentage of travel from center. "
-            "The remaining range is rescaled to full travel.", wraplength=590,
-        ).pack(fill=tk.X, padx=8, pady=6)
+            self, text="Neutral deadzone (% of travel); remaining range is rescaled.", wraplength=590,
+        ).pack(fill=tk.X, padx=8, pady=3)
         ttk.Label(
             self, text="Shaded: proposed deadzone   Blue: raw input   Orange: current controller output",
             wraplength=590,
@@ -66,6 +65,20 @@ class DeadzonePanel(ttk.Frame):
                     self.movement_rates[name] = value
                     self.rate_spins[name] = spin
                     value.trace_add("write", lambda *_args: self._changed())
+                coast_row = ttk.Frame(rate_group)
+                coast_row.pack(fill=tk.X)
+                self.coast_enabled = tk.BooleanVar(value=True)
+                self.coast_check = ttk.Checkbutton(
+                    coast_row, text="Coast (s)", variable=self.coast_enabled
+                )
+                self.coast_check.pack(side=tk.LEFT)
+                self.coast_enabled.trace_add("write", lambda *_args: self._changed())
+                self.coast_duration = tk.StringVar(value="20")
+                self.coast_spin = tk.Spinbox(
+                    coast_row, from_=1, to=3600, width=4, textvariable=self.coast_duration
+                )
+                self.coast_spin.pack(side=tk.RIGHT)
+                self.coast_duration.trace_add("write", lambda *_args: self._changed())
             self.sliders[axis] = slider
             canvas = tk.Canvas(group, width=200, height=28, background="white", highlightthickness=0)
             canvas.pack(fill=tk.X, padx=8)
@@ -152,6 +165,8 @@ class DeadzonePanel(ttk.Frame):
         for check in self.input_checks:
             check.configure(state=tk.NORMAL if enabled else tk.DISABLED)
         self.gallop_check.configure(state=tk.NORMAL if enabled else tk.DISABLED)
+        self.coast_check.configure(state=tk.NORMAL if enabled else tk.DISABLED)
+        self.coast_spin.configure(state=tk.NORMAL if enabled else tk.DISABLED)
         self.tap_select.configure(state="readonly" if enabled else tk.DISABLED)
         self.save_button.configure(state=tk.NORMAL if enabled else tk.DISABLED)
         self.rumble_spin.configure(state=tk.NORMAL if enabled else tk.DISABLED)
@@ -221,6 +236,8 @@ class DeadzonePanel(ttk.Frame):
         self.rumble_limit.set("0")
         self.rumble_gain.set("100")
         self.gallop_enabled.set(False)
+        self.coast_enabled.set(True)
+        self.coast_duration.set("20")
         for value in self.movement_rates.values():
             value.set("100")
         for value in self.enabled_inputs.values():
@@ -263,6 +280,10 @@ class DeadzonePanel(ttk.Frame):
             gain = self._rumble_value(gain=True)
             if limit is None or gain is None:
                 return
+            duration = self.coast_duration.get()
+            if not duration.isascii() or not duration.isdecimal() or not 1 <= int(duration) <= 3600:
+                self.status.configure(text="Coasting duration must be a whole number from 1 to 3600 seconds.")
+                return
             rates = {}
             for name, variable in self.movement_rates.items():
                 value = variable.get()
@@ -284,6 +305,9 @@ class DeadzonePanel(ttk.Frame):
             data["rumble_gain"] = gain
             data["gallop_enabled"] = self.gallop_enabled.get()
             data["movement_rates"] = rates
+            data["coasting"] = {
+                "enabled": self.coast_enabled.get(), "duration_seconds": int(duration),
+            }
             self._send("save_deadzones", data)
 
     def _rumble_value(self, *, gain: bool = False) -> int | None:
@@ -388,6 +412,17 @@ class DeadzonePanel(ttk.Frame):
                            for name in ("acceleration", "deceleration"))):
                 self._failed("Controller returned invalid movement rates.")
                 return
+            coasting = msg.get("coasting")
+            if coasting is None:
+                self._failed("Controller firmware does not support Y coasting settings; update the firmware.")
+                return
+            if (not isinstance(coasting, dict)
+                    or set(coasting) != {"enabled", "duration_seconds"}
+                    or type(coasting["enabled"]) is not bool
+                    or type(coasting["duration_seconds"]) is not int
+                    or not 1 <= coasting["duration_seconds"] <= 3600):
+                self._failed("Controller returned invalid Y coasting settings.")
+                return
             self._updating = True
             for axis in AXES:
                 self.values[axis].set(zones[axis])
@@ -397,6 +432,8 @@ class DeadzonePanel(ttk.Frame):
             self.rumble_limit.set(str(rumble_limit))
             self.rumble_gain.set(str(rumble_gain))
             self.gallop_enabled.set(gallop_enabled)
+            self.coast_enabled.set(coasting["enabled"])
+            self.coast_duration.set(str(coasting["duration_seconds"]))
             for name, variable in self.movement_rates.items():
                 variable.set(str(movement_rates[name]))
             for name in INPUTS:

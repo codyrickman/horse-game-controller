@@ -29,11 +29,16 @@ HX711_4_DIRECTION = 1
 HX711_TIMEOUT_MS = 1000
 
 PIN_RUMBLE = 10
-RUMBLE_PWM_HZ = 1000
+RUMBLE_PWM_HZ = 22000
 RUMBLE_TEST_MS = 500
 
 # At full force, Y changes by this many 16-bit axis units per second.
 Y_AXIS_RATE_PER_SECOND = 32768
+# Released stirrups coast from full forward to walking speed.
+Y_COAST_TO_WALK_SECONDS = 20
+Y_WALK_PERCENT = 45
+# Motor PWM during a walking pulse, before the rumble limit is applied.
+GALLOP_WALK_PWM_PERCENT = 60
 
 # A quick press and release of either stirrup generates a configurable button tap.
 STIRRUP_TAP_PRESS_THRESHOLD = 3277

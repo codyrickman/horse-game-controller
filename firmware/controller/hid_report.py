@@ -11,10 +11,10 @@ REPORT_DESCRIPTOR = bytes((
     0x09, 0x05,              # Game Pad
     0xA1, 0x01,              # Application collection
     0x85, 0x01,              # Input report ID
-    0x09, 0x30, 0x09, 0x31, 0x09, 0x35,  # X, Y, Rz (yaw)
+    0x09, 0x30, 0x09, 0x31, 0x09, 0x35, 0x09, 0x33, 0x09, 0x34,  # X, Y, Rz, Rx, Ry
     0x15, 0x00,              # Logical minimum 0
     0x27, 0xFF, 0xFF, 0x00, 0x00,  # Logical maximum 65535
-    0x75, 0x10, 0x95, 0x03,  # Three 16-bit axes
+    0x75, 0x10, 0x95, 0x05,  # Five 16-bit axes
     0x81, 0x02,              # Data, variable, absolute
     0x05, 0x09,              # Button
     0x19, 0x01, 0x29, 0x04,  # Buttons 1..4
@@ -24,15 +24,15 @@ REPORT_DESCRIPTOR = bytes((
     0x75, 0x04, 0x95, 0x01,  # Four padding bits
     0x81, 0x03,
 )) + force_feedback.REPORT_DESCRIPTOR + b"\xc0"
-REPORT_SIZE = 8
+REPORT_SIZE = 12
 HID_DESCRIPTOR = struct.pack("<BBHBBBH", 9, 0x21, 0x0111, 0, 1, 0x22, len(REPORT_DESCRIPTOR))
 _reporter = None
 
 
 def pack_report(state: dict) -> bytes:
-    """Encode unsigned 16-bit X/Y/yaw and A/B/X/Y boolean buttons."""
+    """Encode unsigned 16-bit axes and A/B/X/Y boolean buttons."""
     axes = []
-    for name in ("x", "y", "yaw"):
+    for name in ("x", "y", "yaw", "rx", "ry"):
         value = state[name]
         if not isinstance(value, int) or isinstance(value, bool):
             raise ValueError("HID axis %s must be an integer in 16-bit axis units" % name)
@@ -43,7 +43,7 @@ def pack_report(state: dict) -> bytes:
         if not isinstance(value, bool):
             raise ValueError("HID button %s must be boolean" % name)
         buttons |= int(value) << bit
-    return struct.pack("<HHHB", axes[0], axes[1], axes[2], buttons)
+    return struct.pack("<HHHHHB", *axes, buttons)
 
 
 class HidReporter:
@@ -64,7 +64,7 @@ class HidReporter:
         ))
         struct.pack_into("<H", self.config_descriptor, 2, len(self.config_descriptor))
         self.config_descriptor[4] += 1
-        self.report = b"\x01" + struct.pack("<HHHB", 32768, 32768, 32768, 0)
+        self.report = b"\x01" + struct.pack("<HHHHHB", 32768, 32768, 32768, 32768, 32768, 0)
         self.feedback = force_feedback.ForceFeedback()
         self._control_data = None
         self._control_error = None

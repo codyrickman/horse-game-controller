@@ -110,7 +110,7 @@ documentation. Do not feed 5 V logic into the Pico GPIO pins.
 
 ### Rumble motor
 
-GP10 outputs an active-high 1 kHz PWM signal for the KS0448 motor driver's
+GP10 outputs an active-high 22 kHz PWM signal for the KS0448 motor driver's
 speed input; the direction input must be fixed separately. Connect the driver
 and Pico grounds, and verify the driver's input accepts 3.3 V logic. Never
 connect the motor directly to GP10 or feed the driver's 5 V logic into the Pico.
@@ -118,6 +118,14 @@ The motor supply must meet both the driver's and motor's ratings. The KS0448
 specifies 7–12 V; for a 3–9 V motor, do not exceed the motor's rating. PWM duty
 cycle does not reduce the peak supply voltage. Confirm the power supply and
 driver are rated for the motor's current, including startup/stall current.
+
+The higher PWM frequency can reduce audible whine but may increase driver
+heating; test briefly at low settings and stop if the driver or motor heats
+excessively. The L298 datasheet lists 25 kHz as a typical commutation frequency,
+not a guaranteed limit; verify operation with your actual shield and load.
+Connecting multiple speed inputs to GP10 does not by itself make paralleling
+motor outputs safe. Do not parallel outputs unless the shield's circuit and
+driver documentation explicitly support the exact wiring and current.
 
 The companion's **Controls** tab saves a 0–100% maximum rumble limit and a
 0–500% game rumble gain. Game feedback is multiplied by gain, then capped at
@@ -141,8 +149,14 @@ enabled, it produces pulses while the USB gamepad is configured and the
 calibrated Y output is forward of neutral (below 32768). Greater forward
 deflection makes the pulses faster and stronger. Each stirrup tap temporarily
 boosts the effect; the boost decays over time and scales with forward Y.
+At the 45% walking level, an unboosted pulse requests 60% motor PWM; this can
+be adjusted with `GALLOP_WALK_PWM_PERCENT` (0–75) in `config.py`. The
+rumble limit still caps the output. Pulse strength falls below this level when
+braking below walking speed, and the motor may not run at very low strengths.
 Braking reduces the effect, and returning Y to neutral stops it.
-Y holds its last value when pressure is released, so use both reins to brake.
+When Y coasting is enabled, releasing the stirrups lets Y coast toward a
+walking level, reducing the effect. Pull both reins to brake to neutral and
+stop gallop rumble.
 This effect estimates movement from the controller, not the game's actual
 horse speed. It is mixed with game feedback by taking the stronger signal,
 subject to the same rumble limit; game gain applies only to game feedback.
@@ -199,7 +213,17 @@ Y starts at 32768 on boot. The scaled stirrup forces are summed, and holding
 either stirrup decreases Y over time;
 pulling both reins increases it toward neutral (32768), using the weaker rein's
 force. Holding both reins cannot move Y past neutral.
-Releasing all controls holds the last value. The opposing forces combine and
+With coasting enabled and no stirrup pressure or both-rein braking, Y coasts
+at a constant rate from full forward to a 45% walking level over the configured
+duration, then stays there. The companion's **Coast (s)** checkbox and duration
+set this behavior; defaults are enabled and 20 seconds, with a 1–3600 second
+range. Starting below full forward reaches the walking level sooner. When
+disabled, Y holds its current value after the controls are released.
+If braking has already taken Y below the walking level, coasting does not
+raise it. Holding a stirrup continues to accelerate; pulling both reins brakes
+to neutral. The walking level is adjustable with `Y_WALK_PERCENT` (1–99) in
+`config.py` and accounts for the saved Y deadzone.
+This is an estimate, not the game's actual horse speed. The opposing forces combine and
 Y is limited to 0..65535. The first 5% of calibrated stirrup force is ignored
 to suppress drift; both-rein braking uses the same threshold. At full stirrup
 force, Y changes at `Y_AXIS_RATE_PER_SECOND` axis units per second (32768 by
@@ -238,16 +262,19 @@ The composite device provides both interfaces at once:
 - **HID gamepad** for native Windows and Linux input drivers. No custom host
   driver or running companion app is required for gameplay.
 
-The gamepad reports `x`, `y`, and `yaw` as unsigned 16-bit values (`0..65535`).
+The gamepad reports `x`, `y`, `yaw`, `rx`, and `ry` as unsigned 16-bit values
+(`0..65535`).
 The selected X or yaw axis follows the centered, proportional rein difference;
 the other remains centered. Y accumulates from stirrup and both-rein input.
 Yaw is exposed as the HID Rz axis (an absolute axis that returns to center).
 Stirrup impulses generate the button selected in the companion's **Controls**
 tab: A, B, X, or Y correspond to HID buttons 1, 2, 3, or 4 respectively.
-A is the default for older saved settings. BOOTSEL is not a game button.
+A is the default for older saved settings. During gameplay, each debounced
+BOOTSEL press sends a 100 ms rightward flick on Rx at 50% travel; Ry stays
+centered. Holding the button does not repeat the flick.
 These generic HID labels do not guarantee Xbox button mappings; check or map
 the selected button to gallop/sprint in the game or controller-mapping software.
-Each eight-byte input report contains report ID 1, little-endian X/Y/yaw,
+Each twelve-byte input report contains report ID 1, little-endian X/Y/yaw/Rx/Ry,
 then the four button bits and four zero padding bits. Missing or incorrectly typed
 controls are errors; integer axis values outside the HID range are clipped.
 The HID report descriptor and packing live together in `controller/hid_report.py`;
@@ -271,12 +298,13 @@ calibration files without a rein-axis setting default to X.
 The companion stream retains pre-deadzone values in `raw`; `cal` and HID
 reports contain the deadzone-adjusted values. Without saved settings, all
 deadzones are 0 and axis behavior is unchanged. The Y deadzone is centered
-at 32768, even though Y holds its current position after the controls are released.
+at 32768; released stirrups allow Y to coast toward the walking level when
+coasting is enabled.
 
 The reins and combined stirrups can be disabled independently in **Controls**.
 Disabled reins contribute neither steering nor Y braking; a disabled stirrup
-contributes neither Y movement nor button taps. Y holds its current position
-unless an enabled input moves it. Disabling the stirrup cancels active and
+contributes neither Y acceleration nor button taps; Y can still coast toward
+the walking level if enabled. Disabling the stirrup cancels active and
 pending taps; after re-enabling, release it before the next tap. The sensors
 continue to be read for calibration and diagnostics, including timeout errors.
 Both inputs default to enabled for existing calibration files.
@@ -286,7 +314,10 @@ expects integer 16-bit axis values and boolean buttons. The companion's raw
 X value is already centered and scaled from the HX711 readings.
 
 Holding BOOTSEL while resetting or powering up still enters the board's UF2
-bootloader instead of running the controller firmware.
+bootloader instead of running the controller firmware. BOOTSEL flicks are
+intended to restore camera follow, but the game must recognize the generic
+HID right-stick axes; direct Red Dead Online support is not verified. The
+changed HID descriptor may require reconnecting or remapping the controller.
 
 ### Verify on hardware
 
@@ -296,7 +327,7 @@ may skip `boot.py`. The build must include `machine.USBDevice.BUILTIN_CDC`.
 
 - **Windows:** run `joy.cpl`, open the controller's Properties/Test page, and
   load each rein separately and together, then briefly press and release the
-  stirrup to check the selected button.
+  stirrup to check the selected button. Press BOOTSEL to check the Rx flick.
   Device Manager should show a serial
   COM port as well as an HID game controller. Generic HID supports
   DirectInput-compatible games; this is not Xbox/XInput emulation. Games may
@@ -305,7 +336,7 @@ may skip `boot.py`. The build must include `machine.USBDevice.BUILTIN_CDC`.
   controller in `/proc/bus/input/devices`. Use `evtest` on its `/dev/input/event*`
   device, or `jstest` if a `/dev/input/js*` node is available (these tools may
   need installation). Confirm the axes change and quick stirrup taps press the
-  selected button.
+  selected button and BOOTSEL's Rx flick.
 - **Both:** connect the companion app to the serial port and stream Charts
   while checking gamepad input to verify both interfaces work simultaneously.
 

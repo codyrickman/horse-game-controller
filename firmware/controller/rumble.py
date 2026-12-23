@@ -14,6 +14,10 @@ class GallopEffect:
     """Generate motor pulses from forward stick position and recent taps."""
 
     def __init__(self):
+        if not 0 < config.Y_WALK_PERCENT < 100:
+            raise ValueError("Y_WALK_PERCENT must be between 1 and 99")
+        if not 0 <= config.GALLOP_WALK_PWM_PERCENT <= 75:
+            raise ValueError("GALLOP_WALK_PWM_PERCENT must be between 0 and 75")
         self._last_at = None
         self._phase = 0
         self._boost_milli = 0
@@ -37,7 +41,17 @@ class GallopEffect:
         speed = forward * (49152 + self._boost_milli // 1000) // 65536
         period = 700 - speed * 450 // 32768
         self._phase = (self._phase + elapsed) % period
-        return speed * 65535 // 32768 if self._phase < period * 30 // 100 else 0
+        if self._phase >= period * 30 // 100:
+            return 0
+        walk_forward = (32768 * config.Y_WALK_PERCENT + 99) // 100
+        walk_duty = 65535 * config.GALLOP_WALK_PWM_PERCENT // 100
+        if forward <= walk_forward:
+            duty = forward * walk_duty // walk_forward
+        else:
+            duty = walk_duty + (forward - walk_forward) * (49151 - walk_duty) // (
+                32768 - walk_forward
+            )
+        return min(65535, duty * (49152 + self._boost_milli // 1000) // 49152)
 
 
 class RumbleMotor:

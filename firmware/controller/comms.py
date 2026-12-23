@@ -102,6 +102,8 @@ class CompanionLink:
                     calibration.validate_gallop_enabled(data["gallop_enabled"])
                 if "movement_rates" in data:
                     calibration.validate_movement_rates(data["movement_rates"])
+                if "coasting" in data:
+                    calibration.validate_coasting(data["coasting"])
             except ValueError as error:
                 print(json.dumps({"ok": False, "error": str(error)}))
             else:
@@ -181,6 +183,7 @@ class CompanionLink:
                 rumble_gain = calibration.rumble_gain()
                 gallop_enabled = calibration.gallop_enabled()
                 movement_rates = calibration.movement_rates()
+                coasting = calibration.coasting()
             except ValueError as error:
                 print(json.dumps({"cmd": cmd, "id": msg.get("id"),
                                   "ok": False, "error": str(error)}))
@@ -190,7 +193,7 @@ class CompanionLink:
                                   "stirrup_button": stirrup_button,
                                   "enabled_inputs": enabled_inputs, "rumble_limit": rumble_limit,
                                   "rumble_gain": rumble_gain, "gallop_enabled": gallop_enabled,
-                                  "movement_rates": movement_rates}))
+                                  "movement_rates": movement_rates, "coasting": coasting}))
         elif cmd == "save_deadzones":
             try:
                 calibration.save_deadzones(msg.get("data"), config.CALIBRATION_FILE)
