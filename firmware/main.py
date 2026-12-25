@@ -6,13 +6,14 @@ from controller.calibration import Calibration
 from controller.comms import CompanionLink
 from controller.hid_report import get_reporter
 from controller.rumble import GallopEffect, RumbleMotor
-from controller.sensors import Sensors
+from controller.sensors import BootselCameraFlick, Sensors
 import config
 
 
 def main() -> None:
     calibration = Calibration.load(config.CALIBRATION_FILE)
     sensors = Sensors(calibration)
+    camera = BootselCameraFlick()
     reporter = get_reporter()
     rumble = RumbleMotor()
     gallop = GallopEffect()
@@ -23,6 +24,7 @@ def main() -> None:
     try:
         while True:
             raw = sensors.read()
+            raw["rx"] = camera.update()
             calibrated = calibration.apply(raw)
             reporter.send(calibrated)
             link.poll(raw, calibrated, calibration, sensors)

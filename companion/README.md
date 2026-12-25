@@ -74,7 +74,7 @@ Close other serial monitors before connecting. Do not run the app as root.
 2. Select the controller and click **Connect**. A single matching port is selected
    automatically; multiple controllers require an explicit selection.
 3. Streaming starts automatically. **Live Data > Values** shows all reported
-   axes and button booleans, including `button_a` through `button_y`; **Charts** shows gauges,
+   axes (including `rx` and `ry`) and button booleans, including `button_a` through `button_y`; **Charts** shows gauges,
    traces, and pressed/released indicators.
 4. Use **Stop Streaming** to pause, or **Disconnect** to stop the stream and
    release the port before flashing firmware.
@@ -161,7 +161,10 @@ Connect the controller and use **Stirrup calibration** in the
 Calibration uses each full press to determine the sensor's polarity and force scale and persists
 across resets and firmware flashes. The scaled forces of both stirrups are
 summed. Holding either decreases Y over time; pulling both
-reins increases it only as far as neutral (32768). Releasing the controls holds Y at its last value, and
+reins increases it only as far as neutral (32768). By default, with stirrups
+released and no both-rein braking, Y coasts from full forward to a 45% walking
+level over 20 seconds and stays there; pull both reins to brake to neutral.
+The walking level accounts for the Y deadzone, and
 the first 5% of calibrated stirrup force is ignored to limit noise drift.
 For counting, both stirrups must reach 10% of their full-press force together,
 then both return to 5% or less. Each stirrup's button press threshold is 50%
@@ -185,8 +188,8 @@ persist and apply load-cell calibration.
 Flash the current firmware, connect the controller, and open **Controls**.
 Uncheck **Reins enabled** or **Stirrup enabled** to ignore that input for
 gameplay. Disabling the reins centers steering and stops rein braking;
-disabling the stirrup stops its Y movement and button taps. Y otherwise holds
-its current position. The sensors are still read for calibration and report
+disabling the stirrup stops its Y acceleration and button taps; Y can still
+coast toward the walking level if enabled. The sensors are still read for calibration and report
 connection errors. Release the stirrup after re-enabling it before making a
 new tap; held pressure can affect Y immediately. Live Values and Charts show
 the resulting controller inputs, not the disabled sensors' individual forces.
@@ -197,6 +200,14 @@ for both-rein deceleration, then select **Save Settings**. Each accepts 1–500%
 and defaults to 100% (the previous rate). Try 200% braking for a faster stop.
 When both inputs are active, their separately scaled contributions oppose
 each other; braking cannot move Y past neutral.
+
+Use **Coast (s)** to enable or disable the timed Y slowdown and set its
+duration from 1 to 3600 seconds. The duration is the time from full forward
+to the walking level; starting closer takes less time. Coasting is enabled
+with a 20-second duration by default. When disabled, released controls hold Y
+at its current value, although the separate tap rumble boost still fades.
+Save settings to apply the change; the controller retains it across restarts.
+Update the firmware if the companion reports that coasting is unsupported.
 
 The **Rumble limit (%)** defaults to 0 and caps motor output; **Gain (%)**
 defaults to 100 and amplifies game feedback from 0 to 500%. For example,
@@ -212,8 +223,10 @@ Input, RDR Online, and Windows forwarding have not been verified. See the
 Enable **Gallop rumble effect** and save settings to add a pulsing effect while
 the connected gamepad's calibrated Y output is forward. Higher forward Y
 deflection and recent stirrup taps make it faster and stronger; the tap boost
-fades and scales down with forward Y. The effect stops at neutral, not when
-pressure is released, because Y holds its last value. It estimates speed from
+fades and scales down with forward Y. At the 45% walking level, unboosted
+pulses request 60% motor PWM, capped by the rumble limit. With coasting enabled,
+releasing the stirrups lets Y coast toward walking speed, reducing the effect.
+Pull both reins to stop it. It estimates speed from
 the controller rather than the game. It defaults off, needs a nonzero rumble
 limit, and uses the stronger of
 the gallop and game feedback, capped by that limit. Game gain does not change
@@ -235,7 +248,8 @@ Select **Save Settings** to write the input switches, steering choice and deadzo
 immediately without a restart and persist across resets and firmware flashes.
 Values inside the region map to center (32768), while each remaining half-axis
 is rescaled to retain full travel. All axes use center 32768; Y starts there
-but holds its last position after the controls are released. A saved deadzone
+and, when coasting is enabled, moves toward a walking level after the stirrups
+are released. A saved deadzone
 also changes the output produced by a medium-force rein calibration.
 
 ## Build for distribution

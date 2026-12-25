@@ -14,6 +14,35 @@ FORCE_THRESHOLD = 1638  # Approximately 5% of a calibrated half-axis.
 Y_NEUTRAL_MILLI = 32767 * 1000
 
 
+class BootselCameraFlick:
+    """Send one brief right-stick flick per debounced BOOTSEL press."""
+
+    def __init__(self):
+        import rp2  # type: ignore[import-not-found]
+
+        self._read_button = rp2.bootsel_button
+        self._sample = False
+        self._pressed = False
+        self._changed_at = time.ticks_ms()
+        self._flick_at = None
+
+    def update(self):
+        now = time.ticks_ms()
+        sample = bool(self._read_button())
+        if sample != self._sample:
+            self._sample = sample
+            self._changed_at = now
+        if sample != self._pressed and time.ticks_diff(now, self._changed_at) >= 20:
+            self._pressed = sample
+            if sample:
+                self._flick_at = now
+        if self._flick_at is not None:
+            if time.ticks_diff(now, self._flick_at) < 100:
+                return 49152
+            self._flick_at = None
+        return 32768
+
+
 class ReinCurve:
     """Normalized exponential through zero, medium and maximum force."""
 
@@ -157,6 +186,8 @@ class Sensors:
             )
             self._y_milli = Y_NEUTRAL_MILLI
             self._last_y_at = time.ticks_ms()
+            self._coast_remainder = 0
+            self._coast_duration_ms = None
             self._stirrup_armed = [False, False]
             self._stirrup_pressed_at = [None, None]
             self._tap_active = False
@@ -308,7 +339,7 @@ class Sensors:
         """Return a snapshot of raw sensor values."""
         if self._hx711 is None:
             return {
-                "x": 0, "y": 0, "yaw": 0,
+                "x": 0, "y": 0, "yaw": 0, "rx": 32768, "ry": 32768,
                 "button_a": False, "button_b": False, "button_x": False, "button_y": False,
             }
         right = self._hx711.read()
@@ -339,12 +370,37 @@ class Sensors:
         self._y_milli = max(
             minimum, min(65535 * 1000, self._y_milli + (movement if force >= 0 else -movement))
         )
+        coasting = (self._calibration.coasting() if self._calibration is not None
+                    else {"enabled": True, "duration_seconds": config.Y_COAST_TO_WALK_SECONDS})
+        if coasting["enabled"] and not stirrup_force and force == 0 and self._y_milli > Y_NEUTRAL_MILLI:
+            deadzone = (self._calibration.deadzones()["y"]
+                        if self._calibration is not None else 0)
+            threshold = 32768 * deadzone // 100
+            # Convert the desired post-deadzone walking level to raw Y travel.
+            walk = threshold + ((32768 - threshold) * config.Y_WALK_PERCENT + 99) // 100
+            walk_milli = Y_NEUTRAL_MILLI + walk * 1000
+            if self._y_milli > walk_milli:
+                duration_ms = coasting["duration_seconds"] * 1000
+                if self._coast_duration_ms != duration_ms:
+                    self._coast_remainder = 0
+                    self._coast_duration_ms = duration_ms
+                coast, self._coast_remainder = divmod(
+                    (32768 - walk) * 1000 * elapsed + self._coast_remainder,
+                    duration_ms,
+                )
+                self._y_milli = max(walk_milli, self._y_milli - coast)
+            else:
+                self._coast_remainder = 0
+        else:
+            self._coast_remainder = 0
         tap = self._stirrup_button(stirrup_forces, now, enabled["stirrup"])
 
         return {
             "x": rein_value if rein_axis == "x" else 32768,
             "y": 65535 - self._y_milli // 1000,
             "yaw": rein_value if rein_axis == "yaw" else 32768,
+            "rx": 32768,
+            "ry": 32768,
             "button_a": tap and self._tap_button == "a",
             "button_b": tap and self._tap_button == "b",
             "button_x": tap and self._tap_button == "x",

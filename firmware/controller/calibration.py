@@ -2,6 +2,7 @@
 
 import json
 import os
+import config
 
 
 class Calibration:
@@ -219,6 +220,22 @@ class Calibration:
             self.data.get("movement_rates", {"acceleration": 100, "deceleration": 100})
         )
 
+    @staticmethod
+    def validate_coasting(values):
+        if not isinstance(values, dict) or set(values) != {"enabled", "duration_seconds"}:
+            raise ValueError("Coasting must contain enabled and duration_seconds")
+        if type(values["enabled"]) is not bool:
+            raise ValueError("Coasting enabled must be a boolean")
+        seconds = values["duration_seconds"]
+        if type(seconds) is not int or not 1 <= seconds <= 3600:
+            raise ValueError("Coasting duration must be an integer from 1 to 3600 seconds")
+        return {"enabled": values["enabled"], "duration_seconds": seconds}
+
+    def coasting(self):
+        return self.validate_coasting(self.data.get("coasting", {
+            "enabled": True, "duration_seconds": config.Y_COAST_TO_WALK_SECONDS,
+        }))
+
     def save_deadzones(self, data: dict, path: str) -> None:
         zones = self.validate_deadzones(data)
         if "yaw" not in data:
@@ -239,6 +256,8 @@ class Calibration:
             candidate["gallop_enabled"] = self.validate_gallop_enabled(data["gallop_enabled"])
         if "movement_rates" in data:
             candidate["movement_rates"] = self.validate_movement_rates(data["movement_rates"])
+        if "coasting" in data:
+            candidate["coasting"] = self.validate_coasting(data["coasting"])
         Calibration(candidate).save(path)
         self.data = candidate
 
