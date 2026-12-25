@@ -234,8 +234,13 @@ with stirrup force. Rein force and stirrup force vary the rate, not the absolute
 Y position. There is no longer a Y ADC input on GP27.
 
 After calibration, each stirrup's button press threshold is 50% of its average
-recorded tap peak, and its release threshold is 25%. Without calibrated
-thresholds, these default to 10% and 5% of full-scale force. Older combined
+recorded tap peak, and its release threshold is 25% at sensitivity level 1.
+The companion's **Calibration** tab can save sensitivity levels 2–5, scaling
+both recorded thresholds to 80%, 60%, 40%, or 20% without recalibrating.
+The press threshold stays at least 1, with release below press. Higher
+sensitivity can increase noise-triggered taps; Y acceleration is unchanged.
+Without calibrated thresholds, these default to 10% and 5% of full-scale
+force regardless of sensitivity. Older combined
 thresholds are divided by two for each stirrup; recalibrate for individual
 sensitivity. Either stirrup crossing its press threshold and returning to its
 release threshold within 500 ms generates a selected button tap on release,

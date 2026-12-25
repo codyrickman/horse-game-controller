@@ -59,6 +59,7 @@ class StirrupWizardTests(unittest.TestCase):
         panel._on_restart = Mock()
         panel._read_timeout = panel._rein_timeout = panel._rein_pending = None
         panel._stirrup_timeout = panel._stirrup_stream_id = panel._stirrup_taps = None
+        panel._sensitivity_loaded = panel._sensitivity_calibrated = False
         panel._request_id = panel._rein_stage = panel._stirrup_stage = 0
         panel._rein_values = {}
         panel._stirrup_values = {}
@@ -71,6 +72,10 @@ class StirrupWizardTests(unittest.TestCase):
         panel.stirrup_prompt = Mock()
         panel.stirrup_button = Mock()
         panel.stirrup_restart = Mock()
+        panel.sensitivity = Mock()
+        panel.sensitivity_select = Mock()
+        panel.sensitivity_load = Mock()
+        panel.sensitivity_save = Mock()
         panel.status = Mock()
         self.panel = panel
 
@@ -163,6 +168,50 @@ class StirrupWizardTests(unittest.TestCase):
         panel._stirrup_action()
         self.assertEqual(panel.link.send.call_args.args[0]["cmd"], "save_stirrups")
 
+    def test_sensitivity_load_save_and_invalid_response(self):
+        panel = self.panel
+        panel._load_sensitivity()
+        load = panel.link.send.call_args.args[0]
+        self.assertEqual(load, {"cmd": "get_stirrup_sensitivity", "id": 1})
+        panel.handle_message({"cmd": load["cmd"], "id": 99, "ok": True,
+                              "sensitivity": 5, "calibrated": True})
+        self.assertFalse(panel._sensitivity_loaded)
+        panel.handle_message({"cmd": load["cmd"], "id": 1, "ok": True,
+                              "sensitivity": 3, "calibrated": True})
+        self.assertTrue(panel._sensitivity_loaded)
+        panel.sensitivity.set.assert_called_once_with("3")
+        panel.sensitivity.get.return_value = "5"
+        panel._save_sensitivity()
+        self.assertEqual(panel.link.send.call_args.args[0], {
+            "cmd": "save_stirrup_sensitivity", "id": 2, "data": 5,
+        })
+        with patch("companion_app.calibration.messagebox.showinfo") as info:
+            panel.handle_message({"cmd": "save_stirrup_sensitivity", "id": 2, "ok": True})
+        info.assert_called_once()
+        self.assertIn("saved", panel.status.configure.call_args.kwargs["text"])
+        panel._load_sensitivity()
+        with patch("companion_app.calibration.messagebox.showerror") as error:
+            panel.handle_message({"cmd": "get_stirrup_sensitivity", "id": 3, "ok": True,
+                                  "sensitivity": True, "calibrated": True})
+        self.assertIn("invalid", error.call_args.args[1])
+        self.assertFalse(panel._sensitivity_loaded)
+
+    def test_sensitivity_requires_calibration_and_reports_timeout(self):
+        panel = self.panel
+        panel._load_sensitivity()
+        with patch("companion_app.calibration.messagebox.showwarning") as warning:
+            panel.handle_message({"cmd": "get_stirrup_sensitivity", "id": 1, "ok": True,
+                                  "sensitivity": 1, "calibrated": False})
+        warning.assert_called_once()
+        panel._save_sensitivity()
+        self.assertEqual(panel.link.send.call_count, 1)
+        self.assertIn("Calibrate", panel.status.configure.call_args.kwargs["text"])
+        panel._load_sensitivity()
+        with patch("companion_app.calibration.messagebox.showerror") as error:
+            panel._rein_failed()
+        self.assertIn("Update the firmware", error.call_args.args[1])
+        self.assertFalse(panel._sensitivity_loaded)
+
 
 class ControllerStateTests(unittest.TestCase):
     def test_discovers_arbitrary_axes_and_boolean_or_numeric_buttons(self):
@@ -233,6 +282,47 @@ class ControllerChartWidgetTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.root.destroy()
+
+    def test_sensitivity_controls_load_and_save(self):
+        link = Mock(connected=True)
+        link.send.return_value = True
+        panel = CalibrationPanel(self.root, link)
+        try:
+            self.assertEqual(str(panel.sensitivity_save["state"]), "disabled")
+            panel.sensitivity_load.invoke()
+            self.assertEqual(link.send.call_args.args[0],
+                             {"cmd": "get_stirrup_sensitivity", "id": 1})
+            panel.handle_message({"cmd": "get_stirrup_sensitivity", "id": 1, "ok": True,
+                                  "sensitivity": 2, "calibrated": True})
+            self.assertEqual(panel.sensitivity.get(), "2")
+            self.assertEqual(str(panel.sensitivity_select["state"]), "readonly")
+            panel.sensitivity.set("5")
+            panel.sensitivity_save.invoke()
+            self.assertEqual(link.send.call_args.args[0], {
+                "cmd": "save_stirrup_sensitivity", "id": 2, "data": 5,
+            })
+            with patch("companion_app.calibration.messagebox.showinfo"):
+                panel.handle_message({"cmd": "save_stirrup_sensitivity", "id": 2, "ok": True})
+            self.assertEqual(str(panel.sensitivity_save["state"]), "normal")
+        finally:
+            panel.reset()
+            panel.destroy()
+
+    def test_windows_window_uses_packaged_icon(self):
+        link = Mock(connected=False)
+        link.list_ports.return_value = []
+        with (
+            patch("companion_app.app.SerialLink", return_value=link),
+            patch("companion_app.app.sys.platform", "win32"),
+            patch.object(tk.Tk, "iconbitmap") as iconbitmap,
+        ):
+            app = App()
+        try:
+            path = Path(iconbitmap.call_args.args[0])
+            self.assertEqual(path.name, "horse-controller.ico")
+            self.assertTrue(path.is_file())
+        finally:
+            app._close()
 
     def test_renders_dynamic_controls_and_xy_selection_and_clears(self):
         panel = ControllerChartsPanel(self.root)

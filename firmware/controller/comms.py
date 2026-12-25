@@ -18,6 +18,8 @@ Protocol (newline-delimited JSON):
   {"cmd": "start_stirrup_capture", "live": true} -> record and stream raw samples
   {"cmd": "finish_stirrup_capture"}       -> return recorded samples
   {"cmd": "save_stirrups", "data": {...}} -> persist both calibrations and thresholds
+  {"cmd": "get_stirrup_sensitivity"}      -> read tap sensitivity and calibration status
+  {"cmd": "save_stirrup_sensitivity", "data": 1..5} -> persist tap sensitivity
   {"cmd": "get_deadzones"}                -> read deadzones and control settings
   {"cmd": "save_deadzones", "data": {...}} -> persist deadzones and control settings
   {"cmd": "test_rumble", "data": {"level": 0..100}} -> 500 ms motor test
@@ -92,6 +94,8 @@ class CompanionLink:
                     calibration.validate_stirrup_button(data["stirrup_button"])
                 if "stirrup_thresholds" in data:
                     calibration.validate_stirrup_thresholds(data["stirrup_thresholds"])
+                if "stirrup_sensitivity" in data:
+                    calibration.validate_stirrup_sensitivity(data["stirrup_sensitivity"])
                 if "enabled_inputs" in data:
                     calibration.validate_enabled_inputs(data["enabled_inputs"])
                 if "rumble_limit" in data:
@@ -168,6 +172,24 @@ class CompanionLink:
         elif cmd == "save_stirrups":
             try:
                 calibration.save_stirrups(msg.get("data"), config.CALIBRATION_FILE)
+            except (ValueError, OSError) as error:
+                print(json.dumps({"cmd": cmd, "id": msg.get("id"),
+                                  "ok": False, "error": str(error)}))
+            else:
+                print(json.dumps({"cmd": cmd, "id": msg.get("id"), "ok": True}))
+        elif cmd == "get_stirrup_sensitivity":
+            try:
+                sensitivity = calibration.stirrup_sensitivity()
+                calibrated = calibration.stirrup_thresholds() is not None
+            except ValueError as error:
+                print(json.dumps({"cmd": cmd, "id": msg.get("id"),
+                                  "ok": False, "error": str(error)}))
+            else:
+                print(json.dumps({"cmd": cmd, "id": msg.get("id"), "ok": True,
+                                  "sensitivity": sensitivity, "calibrated": calibrated}))
+        elif cmd == "save_stirrup_sensitivity":
+            try:
+                calibration.save_stirrup_sensitivity(msg.get("data"), config.CALIBRATION_FILE)
             except (ValueError, OSError) as error:
                 print(json.dumps({"cmd": cmd, "id": msg.get("id"),
                                   "ok": False, "error": str(error)}))

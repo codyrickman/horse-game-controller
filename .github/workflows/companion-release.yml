@@ -121,11 +121,35 @@ jobs:
           Expand-Archive "source/HorseControllerCompanion-$env:VERSION-source.zip" -DestinationPath stage
           python -m pip install 'pyinstaller==6.22.3' ./stage/companion
           if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed." }
-          python -m PyInstaller --noconfirm --clean --onefile --windowed `
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --uac-admin `
+            --icon stage/companion/src/companion_app/horse-controller.ico `
+            --add-data "stage/companion/src/companion_app/horse-controller.ico;companion_app" `
             --name HorseControllerCompanion --paths stage/companion/src `
             stage/companion/src/companion_app/__main__.py
           if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed." }
           Move-Item dist/HorseControllerCompanion.exe "HorseControllerCompanion-$env:VERSION-windows-x86_64.exe"
+      - name: Verify Windows elevation and icon resources
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          import pefile
+          import sys
+          import xml.etree.ElementTree as ET
+
+          pe = pefile.PE(sys.argv[1])
+          resources = {entry.id: entry for entry in pe.DIRECTORY_ENTRY_RESOURCE.entries}
+          if 3 not in resources or 14 not in resources or 24 not in resources:
+              raise SystemExit("Executable is missing icon or manifest resources")
+          manifest = resources[24].directory.entries[0].directory.entries[0].data.struct
+          root = ET.fromstring(pe.get_data(manifest.OffsetToData, manifest.Size))
+          levels = root.findall(".//{*}requestedExecutionLevel")
+          if len(levels) != 1 or levels[0].get("level") != "requireAdministrator":
+              raise SystemExit("Executable does not require administrator privileges")
+          '@ | python - "HorseControllerCompanion-$env:VERSION-windows-x86_64.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Windows resource verification failed." }
       - name: Smoke-test Windows startup
         env:
           VERSION: ${{ needs.prepare.outputs.version }}

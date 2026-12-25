@@ -85,6 +85,8 @@ class CalibrationPanel(ttk.Frame):
         self._stirrup_taps: StirrupTapCalibration | None = None
         self._stirrup_stream_id: int | None = None
         self._stirrup_timeout: str | None = None
+        self._sensitivity_loaded = False
+        self._sensitivity_calibrated = False
         self._restart_kind = "rein"
 
         wizard = ttk.LabelFrame(self, text="Rein calibration")
@@ -111,6 +113,23 @@ class CalibrationPanel(ttk.Frame):
             stirrup_buttons, text="Start Over", command=self._reset_stirrup
         )
         self.stirrup_restart.pack(side=tk.LEFT)
+        sensitivity_row = ttk.Frame(stirrup)
+        sensitivity_row.pack(fill=tk.X, padx=4, pady=(0, 4))
+        ttk.Label(sensitivity_row, text="Tap sensitivity (1-5):").pack(side=tk.LEFT)
+        self.sensitivity = tk.StringVar(value="1")
+        self.sensitivity_select = ttk.Combobox(
+            sensitivity_row, textvariable=self.sensitivity,
+            values=("1", "2", "3", "4", "5"), width=3, state="disabled",
+        )
+        self.sensitivity_select.pack(side=tk.LEFT, padx=4)
+        self.sensitivity_load = ttk.Button(
+            sensitivity_row, text="Load", command=self._load_sensitivity
+        )
+        self.sensitivity_load.pack(side=tk.LEFT, padx=(0, 4))
+        self.sensitivity_save = ttk.Button(
+            sensitivity_row, text="Save", command=self._save_sensitivity
+        )
+        self.sensitivity_save.pack(side=tk.LEFT)
         self._update_stirrup_prompt()
 
         controls = ttk.LabelFrame(self, text="Advanced calibration JSON")
@@ -139,6 +158,9 @@ class CalibrationPanel(ttk.Frame):
     def _read(self) -> None:
         if self._read_timeout is not None:
             return
+        if self._rein_pending is not None:
+            messagebox.showwarning("Calibration", "Wait for the current operation to finish.")
+            return
         if self._send({"cmd": "get_calibration"}):
             self.status.configure(text="Reading calibration...")
             self._read_timeout = self.after(2000, self._read_failed)
@@ -152,6 +174,7 @@ class CalibrationPanel(ttk.Frame):
         if msg.get("cmd") in (
             "capture_reins", "save_reins", "capture_stirrups", "save_stirrups",
             "start_stirrup_capture", "finish_stirrup_capture", "reset_controller",
+            "get_stirrup_sensitivity", "save_stirrup_sensitivity",
         ):
             self._handle_rein_message(msg)
             return
@@ -177,8 +200,14 @@ class CalibrationPanel(ttk.Frame):
             self._read_timeout = None
         self.editor.delete("1.0", tk.END)
         self.status.configure(text="")
+        self._reset_sensitivity()
         self._reset_reins()
         self._reset_stirrup()
+
+    def _reset_sensitivity(self) -> None:
+        self._sensitivity_loaded = False
+        self._sensitivity_calibrated = False
+        self.sensitivity.set("1")
 
     def _reset_reins(self) -> None:
         if self._rein_timeout is not None:
@@ -262,6 +291,28 @@ class CalibrationPanel(ttk.Frame):
             text=button, state=tk.DISABLED if self._rein_pending or self._stirrup_stage == 4 else tk.NORMAL
         )
         self.stirrup_restart.configure(state=tk.DISABLED if self._rein_pending else tk.NORMAL)
+        idle = self._rein_pending is None and self._stirrup_stage != 4
+        self.sensitivity_load.configure(state=tk.NORMAL if idle else tk.DISABLED)
+        enabled = idle and self._sensitivity_loaded and self._sensitivity_calibrated
+        self.sensitivity_select.configure(state="readonly" if enabled else tk.DISABLED)
+        self.sensitivity_save.configure(state=tk.NORMAL if enabled else tk.DISABLED)
+
+    def _load_sensitivity(self) -> None:
+        if self._read_timeout is not None:
+            messagebox.showwarning("Stirrup sensitivity", "Wait for the calibration read to finish.")
+            return
+        if self._rein_pending is None and self._stirrup_stage != 4:
+            self._send_rein_command("get_stirrup_sensitivity")
+
+    def _save_sensitivity(self) -> None:
+        if (self._rein_pending is not None or self._stirrup_stage == 4
+                or not self._sensitivity_loaded or not self._sensitivity_calibrated):
+            return
+        value = self.sensitivity.get()
+        if value not in ("1", "2", "3", "4", "5"):
+            messagebox.showerror("Stirrup sensitivity", "Select a sensitivity from 1 to 5.")
+            return
+        self._send_rein_command("save_stirrup_sensitivity", int(value))
 
     def _stirrup_action(self) -> None:
         if self._rein_pending is not None:
@@ -273,7 +324,7 @@ class CalibrationPanel(ttk.Frame):
         self._send_rein_command(commands[self._stirrup_stage],
                                 self._stirrup_values if self._stirrup_stage == 5 else None)
 
-    def _send_rein_command(self, command: str, data: dict | None = None) -> bool:
+    def _send_rein_command(self, command: str, data: dict | int | None = None) -> bool:
         self._request_id += 1
         message: dict = {"cmd": command, "id": self._request_id}
         if command == "start_stirrup_capture":
@@ -281,6 +332,9 @@ class CalibrationPanel(ttk.Frame):
         if data is not None:
             message["data"] = data
         if not self._send(message):
+            if command == "save_stirrup_sensitivity":
+                self._sensitivity_loaded = False
+                self._update_stirrup_prompt()
             return False
         self._rein_pending = (command, self._request_id)
         self._rein_timeout = self.after(2000, self._rein_failed)
@@ -296,6 +350,8 @@ class CalibrationPanel(ttk.Frame):
                 self._stirrup_timeout = None
             self._stop_stirrup_stream()
             self._stirrup_stage = 3
+        if command in ("get_stirrup_sensitivity", "save_stirrup_sensitivity"):
+            self._sensitivity_loaded = False
         if self._rein_timeout is not None:
             self.after_cancel(self._rein_timeout)
         self._rein_timeout = None
@@ -303,11 +359,12 @@ class CalibrationPanel(ttk.Frame):
         self._update_rein_prompt()
         self._update_stirrup_prompt()
         if error is None:
-            error = (
-                "The controller did not respond. If it restarted, reconnect manually."
-                if command == "reset_controller"
-                else "The controller did not respond. Check the connection and retry."
-            )
+            if command == "reset_controller":
+                error = "The controller did not respond. If it restarted, reconnect manually."
+            elif "sensitivity" in command:
+                error = "The controller did not respond. Update the firmware and retry."
+            else:
+                error = "The controller did not respond. Check the connection and retry."
         self.status.configure(text=error)
         title = "Stirrup calibration" if "stirrup" in command or (
             command == "reset_controller" and self._restart_kind == "stirrup"
@@ -413,6 +470,29 @@ class CalibrationPanel(ttk.Frame):
             self._update_rein_prompt()
             self._update_stirrup_prompt()
             self._stirrup_action()
+        elif command == "get_stirrup_sensitivity":
+            value, calibrated = msg.get("sensitivity"), msg.get("calibrated")
+            if type(value) is not int or not 1 <= value <= 5 or type(calibrated) is not bool:
+                self._rein_failed("Controller returned invalid stirrup sensitivity.", command)
+                return
+            self.sensitivity.set(str(value))
+            self._sensitivity_loaded = True
+            self._sensitivity_calibrated = calibrated
+            self.status.configure(text=(
+                "Tap sensitivity loaded." if calibrated
+                else "Calibrate both stirrups before setting tap sensitivity."
+            ))
+            if not calibrated:
+                messagebox.showwarning(
+                    "Stirrup sensitivity", "Calibrate both stirrups before setting tap sensitivity."
+                )
+            self._update_rein_prompt()
+            self._update_stirrup_prompt()
+        elif command == "save_stirrup_sensitivity":
+            self.status.configure(text="Tap sensitivity saved.")
+            messagebox.showinfo("Stirrup sensitivity", "Tap sensitivity saved.")
+            self._update_rein_prompt()
+            self._update_stirrup_prompt()
         elif command in ("save_reins", "save_stirrups"):
             self._restart_kind = "stirrup" if command == "save_stirrups" else "rein"
             self.status.configure(text="Calibration saved; restarting controller...")
@@ -421,6 +501,7 @@ class CalibrationPanel(ttk.Frame):
                 self._update_rein_prompt()
                 self._update_stirrup_prompt()
         else:
+            self._reset_sensitivity()
             self._reset_reins()
             self._reset_stirrup()
             self.status.configure(text="Calibration saved. Reconnect after the controller restarts.")
