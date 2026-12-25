@@ -7,6 +7,10 @@ from companion_app.serial_link import SerialLink
 
 AXES = ("x", "y", "yaw")
 INPUTS = ("reins", "stirrup")
+WINDOWS_STEAM_MAPPING = (
+    "030010518a2e00000500000000000000,Horse Game Controller V1,"
+    "platform:Windows,a:b0,leftx:a0,-lefty:-a1,crc:5110,"
+)
 
 
 class DeadzonePanel(ttk.Frame):
@@ -20,6 +24,7 @@ class DeadzonePanel(ttk.Frame):
         self._timeout: str | None = None
         self._loaded = False
         self._updating = False
+        self._mapping_settings: tuple[str, str] | None = None
         self._raw: dict[str, int] = {}
         self._cal: dict[str, int] = {}
         self.values: dict[str, tk.IntVar] = {}
@@ -226,6 +231,7 @@ class DeadzonePanel(ttk.Frame):
         self._timeout = None
         self._pending = None
         self._loaded = False
+        self._mapping_settings = None
         self._raw.clear()
         self._cal.clear()
         self._updating = True
@@ -258,6 +264,8 @@ class DeadzonePanel(ttk.Frame):
         message: dict = {"cmd": command, "id": self._request_id}
         if data is not None:
             message["data"] = data
+        if command == "save_deadzones":
+            self._mapping_settings = None
         if not self.link.send(message):
             self.status.configure(text=self.link.last_error or "Controller command failed.")
             self._update_controls()
@@ -325,6 +333,26 @@ class DeadzonePanel(ttk.Frame):
             if limit is not None:
                 self._send("test_rumble", {"level": limit})
 
+    def copy_steam_mapping(self) -> bool:
+        if not self.link.connected or not self._loaded or self._pending is not None:
+            self.status.configure(text="Connect and load controller settings first.")
+            return False
+        settings = (self.rein_axis.get(), self.stirrup_button.get())
+        if self._mapping_settings is None or settings != self._mapping_settings:
+            self.status.configure(text="Save or reload steering and stirrup button settings first.")
+            return False
+        if settings != ("x", "A"):
+            self.status.configure(text="This Steam mapping requires X steering and stirrup tap A.")
+            return False
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(WINDOWS_STEAM_MAPPING)
+        except tk.TclError as error:
+            self.status.configure(text=f"Could not copy Steam mapping: {error}")
+            return False
+        self.status.configure(text="Windows Steam mapping copied to clipboard.")
+        return True
+
     def _failed(self, error: str | None = None) -> None:
         if self._timeout is not None:
             self.after_cancel(self._timeout)
@@ -333,6 +361,8 @@ class DeadzonePanel(ttk.Frame):
         self._pending = None
         if command == "get_deadzones":
             self._loaded = False
+        if command in ("get_deadzones", "save_deadzones"):
+            self._mapping_settings = None
         if error is None:
             error = ("No response; the save may have succeeded. Reload to check."
                      if command == "save_deadzones"
@@ -440,6 +470,8 @@ class DeadzonePanel(ttk.Frame):
                 self.enabled_inputs[name].set(enabled_inputs[name])
             self._updating = False
             self._loaded = True
+        if command in ("get_deadzones", "save_deadzones"):
+            self._mapping_settings = (self.rein_axis.get(), self.stirrup_button.get())
         if self._timeout is not None:
             self.after_cancel(self._timeout)
         self._timeout = None

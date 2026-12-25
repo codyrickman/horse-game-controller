@@ -252,6 +252,15 @@ and, when coasting is enabled, moves toward a walking level after the stirrups
 are released. A saved deadzone
 also changes the output produced by a medium-force rein calibration.
 
+For Steam on Windows, connect the controller and select **Copy Steam mapping**
+at the bottom of the window, then paste it into Steam's device input setup.
+This mapping was tested for the controller identity in the mapping string,
+with X steering and stirrup tap A; save those settings first. It maps reins to
+left-stick X, stirrup acceleration to negative left-stick Y, and taps to A.
+It does not support yaw steering or other tap buttons. Steam's clipboard
+import and the mapping may not work with other device identities or SDL
+backends; verify the controls in Steam after importing.
+
 ## Build for distribution
 
 ### GitHub releases
