@@ -114,6 +114,24 @@ class Calibration:
             return None
         return self.validate_stirrup_thresholds(self.data["stirrup_thresholds"])
 
+    @staticmethod
+    def validate_stirrup_sensitivity(value):
+        if type(value) is not int or not 1 <= value <= 5:
+            raise ValueError("Stirrup sensitivity must be an integer from 1 to 5")
+        return value
+
+    def stirrup_sensitivity(self):
+        return self.validate_stirrup_sensitivity(self.data.get("stirrup_sensitivity", 1))
+
+    def save_stirrup_sensitivity(self, value, path):
+        sensitivity = self.validate_stirrup_sensitivity(value)
+        if self.stirrup_thresholds() is None:
+            raise ValueError("Calibrate both stirrups before setting tap sensitivity")
+        candidate = dict(self.data)
+        candidate["stirrup_sensitivity"] = sensitivity
+        Calibration(candidate).save(path)
+        self.data = candidate
+
     def save_stirrups(self, data, path):
         if not isinstance(data, dict):
             raise ValueError("Stirrup calibration must be an object")

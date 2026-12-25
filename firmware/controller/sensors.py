@@ -291,6 +291,8 @@ class Sensors:
 
         thresholds = (self._calibration.stirrup_thresholds()
                       if self._calibration is not None else None)
+        sensitivity = (self._calibration.stirrup_sensitivity()
+                       if self._calibration is not None else 1)
         completed = False
         for index, side in enumerate(("left", "right")):
             if not ready[index]:
@@ -307,6 +309,9 @@ class Sensors:
             else:
                 press = config.STIRRUP_TAP_PRESS_THRESHOLD
                 release = config.STIRRUP_TAP_RELEASE_THRESHOLD
+            scale = 120 - sensitivity * 20 if thresholds is not None else 100
+            press = max(1, press * scale // 100)
+            release = min(press - 1, release * scale // 100)
             if forces[index] <= release:
                 if self._stirrup_pressed_at[index] is not None:
                     duration = time.ticks_diff(now, self._stirrup_pressed_at[index])

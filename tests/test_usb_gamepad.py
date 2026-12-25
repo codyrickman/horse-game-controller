@@ -538,6 +538,64 @@ class UsbGamepadTests(unittest.TestCase):
             stirrup_left.read.return_value = 0
             self.assertTrue(device.read()["button_a"])
 
+    def test_sensitivity_scales_each_stirrup_without_changing_calibration(self):
+        baseline = {
+            "left": {"press": 10000, "release": 5000},
+            "right": {"press": 20000, "release": 10000},
+        }
+        for level in range(1, 6):
+            for index, side in enumerate(("left", "right")):
+                with self.subTest(level=level, side=side):
+                    stored = calibration.Calibration({
+                        "stirrup_thresholds": baseline, "stirrup_sensitivity": level,
+                    })
+                    cells = [idle_load_cell() for _ in range(4)]
+                    for cell in cells:
+                        cell.sample = 0
+                    with patch.object(sensors, "ADC", Mock()), patch.object(
+                        sensors, "HX711", Mock(side_effect=cells)
+                    ):
+                        device = sensors.Sensors(stored)
+                        device.read()
+                        press = baseline[side]["press"] * (120 - level * 20) // 100
+                        cells[index + 2].read.return_value = press - 1
+                        device.read()
+                        cells[index + 2].read.return_value = 0
+                        self.assertFalse(device.read()["button_a"])
+                        cells[index + 2].read.return_value = press
+                        device.read()
+                        release = baseline[side]["release"] * (120 - level * 20) // 100
+                        cells[index + 2].read.return_value = release + 1
+                        self.assertFalse(device.read()["button_a"])
+                        cells[index + 2].read.return_value = release
+                        self.assertTrue(device.read()["button_a"])
+                    self.assertEqual(stored.stirrup_thresholds(), baseline)
+
+    def test_sensitivity_rounding_and_uncalibrated_fallback(self):
+        cases = (
+            ({"press": 3, "release": 2}, 5, 1, 0),
+            ({"press": 13, "release": 7}, 2, 10, 5),
+            (None, 5, sensors.config.STIRRUP_TAP_PRESS_THRESHOLD,
+             sensors.config.STIRRUP_TAP_RELEASE_THRESHOLD),
+        )
+        for thresholds, level, press, release in cases:
+            with self.subTest(thresholds=thresholds, level=level):
+                data = {"stirrup_sensitivity": level}
+                if thresholds is not None:
+                    data["stirrup_thresholds"] = {"left": thresholds, "right": thresholds}
+                cells = [idle_load_cell() for _ in range(4)]
+                for cell in cells:
+                    cell.sample = 0
+                with patch.object(sensors, "ADC", Mock()), patch.object(
+                    sensors, "HX711", Mock(side_effect=cells)
+                ):
+                    device = sensors.Sensors(calibration.Calibration(data))
+                    device._stirrup_button((0, 0), 0, True)
+                    self.assertFalse(device._stirrup_button((press - 1, 0), 1, True))
+                    self.assertFalse(device._stirrup_button((press, 0), 2, True))
+                    self.assertFalse(device._stirrup_button((release + 1, 0), 3, True))
+                    self.assertTrue(device._stirrup_button((release, 0), 4, True))
+
     def test_either_stirrup_taps_while_other_is_held(self):
         stored = calibration.Calibration({
             "stirrup_thresholds": {
@@ -1862,6 +1920,39 @@ class ReinProtocolTests(unittest.TestCase):
                 self.assertFalse(self.command({"cmd": "save_stirrups", "data": invalid})["ok"])
                 self.assertEqual(calibration.Calibration.load(path).data, loaded.data)
                 self.assertEqual(self.calibration.data, loaded.data)
+
+    def test_sensitivity_protocol_persists_without_recalibration(self):
+        self.assertEqual(self.command({"cmd": "get_stirrup_sensitivity", "id": 1}), {
+            "cmd": "get_stirrup_sensitivity", "id": 1, "ok": True,
+            "sensitivity": 1, "calibrated": False,
+        })
+        self.assertFalse(self.command({"cmd": "save_stirrup_sensitivity", "data": 5})["ok"])
+        baseline = {"press": 10000, "release": 5000}
+        self.calibration.data["stirrup_thresholds"] = baseline
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "calibration.json")
+            with patch.object(comms.config, "CALIBRATION_FILE", path):
+                self.assertEqual(
+                    self.command({"cmd": "save_stirrup_sensitivity", "id": 2, "data": 5}),
+                    {"cmd": "save_stirrup_sensitivity", "id": 2, "ok": True},
+                )
+                loaded = calibration.Calibration.load(path)
+                self.assertEqual(loaded.stirrup_sensitivity(), 5)
+                self.assertEqual(loaded.stirrup_thresholds(), baseline)
+                for value in (0, 6, True, 2.5, "5", None):
+                    with self.subTest(value=value):
+                        self.assertFalse(self.command({
+                            "cmd": "save_stirrup_sensitivity", "data": value,
+                        })["ok"])
+                        self.assertEqual(calibration.Calibration.load(path).data, loaded.data)
+                        self.assertFalse(self.command({
+                            "cmd": "set_calibration", "data": {"stirrup_sensitivity": value},
+                        })["ok"])
+                with patch.object(calibration.Calibration, "save", side_effect=OSError("disk full")):
+                    self.assertFalse(self.command({
+                        "cmd": "save_stirrup_sensitivity", "data": 2,
+                    })["ok"])
+                self.assertEqual(self.calibration.stirrup_sensitivity(), 5)
 
     def test_stirrup_recording_protocol_reports_samples_and_errors(self):
         self.sensors.stirrup_readings.return_value = {"left": -10, "right": 20}

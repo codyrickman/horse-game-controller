@@ -1,7 +1,9 @@
 """Main application window (Tkinter, runs on Windows and Linux)."""
 
 import logging
+from pathlib import Path
 import queue
+import sys
 import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
@@ -26,6 +28,11 @@ class App:
 
         self.root = tk.Tk()
         self.root.title("Horse Game Controller Companion")
+        if sys.platform == "win32":
+            try:
+                self.root.iconbitmap(str(Path(__file__).with_name("horse-controller.ico")))
+            except tk.TclError:
+                LOGGER.warning("Could not load the Windows application icon", exc_info=True)
         self.root.geometry("640x480")
         self.status = tk.StringVar(value="Disconnected")
         self._connection_active = False
@@ -337,6 +344,7 @@ class App:
                         "capture_reins", "save_reins", "capture_stirrups",
                         "start_stirrup_capture", "finish_stirrup_capture",
                         "save_stirrups", "reset_controller",
+                        "get_stirrup_sensitivity", "save_stirrup_sensitivity",
                         "get_deadzones", "save_deadzones", "test_rumble",
                     ):
                         self._device_error = None

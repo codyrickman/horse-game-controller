@@ -116,6 +116,9 @@ the [firmware flashing instructions](../firmware/README.md#flashing).
 The download is checked against GitHub's published size and SHA-256 digest.
 This detects mismatches but is not an independent digital signature. GitHub
 rate limits, network errors, or missing releases are reported in the app.
+The packaged Windows executable requests administrator permission at startup;
+declining the UAC prompt prevents it from running. This does not disable TLS
+certificate verification or establish why a certificate error occurred.
 
 ## Calibrate the reins
 
@@ -178,6 +181,13 @@ or controller-mapping software. Map the selected button to gallop/sprint.
 After updating firmware and the companion app, recalibrate to set each stirrup's
 tap sensitivity separately. Existing combined thresholds are divided by two
 until recalibration.
+
+After calibration, use **Tap sensitivity** in the **Calibration** tab: select
+**Load**, choose a level from 1 to 5, then select **Save**. Level 1 uses the
+recorded thresholds unchanged; levels 2–5 use 80%, 60%, 40%, and 20% of both
+press and release thresholds. Higher sensitivity can cause accidental taps
+from sensor noise. Changes persist without recalibrating or restarting and do
+not change Y acceleration. Update the firmware if loading is unsupported.
 
 The advanced JSON editor is separate from these workflows. Its legacy write
 command changes the in-memory calibration data only; use the wizards to
@@ -304,7 +314,7 @@ editable install above.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install pyinstaller
-.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onedir --windowed --name HorseControllerCompanion --paths src src/companion_app/__main__.py
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onedir --windowed --uac-admin --icon src/companion_app/horse-controller.ico --add-data "src/companion_app/horse-controller.ico;companion_app" --name HorseControllerCompanion --paths src src/companion_app/__main__.py
 .\dist\HorseControllerCompanion\HorseControllerCompanion.exe
 Compress-Archive -Path .\dist\HorseControllerCompanion -DestinationPath .\dist\HorseControllerCompanion-windows.zip -Force
 ```
