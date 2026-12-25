@@ -690,6 +690,83 @@ class ControllerChartWidgetTests(unittest.TestCase):
             panel.reset()
             panel.destroy()
 
+    def test_windows_steam_mapping_requires_saved_supported_settings(self):
+        link = Mock(connected=True)
+        link.send.return_value = True
+        panel = DeadzonePanel(self.root, link)
+        panel.clipboard_clear = Mock()
+        panel.clipboard_append = Mock()
+        try:
+            panel.load()
+            panel.handle_message({
+                "cmd": "get_deadzones", "id": 1, "ok": True,
+                "deadzones": {"x": 0, "y": 0, "yaw": 0},
+                "rein_axis": "x", "stirrup_button": "a",
+                "enabled_inputs": {"reins": True, "stirrup": True},
+                "rumble_limit": 0, "rumble_gain": 100, "gallop_enabled": False,
+                "movement_rates": {"acceleration": 100, "deceleration": 100},
+                "coasting": {"enabled": True, "duration_seconds": 20},
+            })
+            panel.copy_steam_mapping()
+            panel.clipboard_append.assert_called_once_with(
+                "030010518a2e00000500000000000000,Horse Game Controller V1,"
+                "platform:Windows,a:b0,leftx:a0,-lefty:-a1,crc:5110,"
+            )
+            panel.clipboard_append.reset_mock()
+            panel.rein_axis.set("yaw")
+            panel.copy_steam_mapping()
+            self.assertIn("Save or reload", panel.status.cget("text"))
+            panel.clipboard_append.assert_not_called()
+            panel.save()
+            panel.handle_message({"cmd": "save_deadzones", "id": 2, "ok": True})
+            panel.copy_steam_mapping()
+            self.assertIn("requires X steering", panel.status.cget("text"))
+            panel.clipboard_append.assert_not_called()
+            panel.rein_axis.set("x")
+            panel.stirrup_button.set("B")
+            panel.save()
+            panel.handle_message({"cmd": "save_deadzones", "id": 3, "ok": True})
+            panel.copy_steam_mapping()
+            self.assertIn("stirrup tap A", panel.status.cget("text"))
+            panel.clipboard_append.assert_not_called()
+            panel.stirrup_button.set("A")
+            panel.save()
+            panel.handle_message({"cmd": "save_deadzones", "id": 4, "ok": True})
+            panel.clipboard_append.side_effect = tk.TclError("clipboard unavailable")
+            panel.copy_steam_mapping()
+            self.assertIn("clipboard unavailable", panel.status.cget("text"))
+            panel.save()
+            panel._failed()
+            panel.copy_steam_mapping()
+            self.assertIn("Save or reload", panel.status.cget("text"))
+        finally:
+            panel.reset()
+            panel.destroy()
+
+    def test_steam_mapping_button_is_visible_and_reports_errors(self):
+        link = Mock(connected=False)
+        link.list_ports.return_value = []
+        with patch("companion_app.app.SerialLink", return_value=link):
+            app = App()
+        try:
+            app.root.update()
+            button = app.copy_mapping_button
+            self.assertTrue(button.winfo_ismapped())
+            self.assertLessEqual(
+                button.winfo_rootx() + button.winfo_width(),
+                app.root.winfo_rootx() + app.root.winfo_width(),
+            )
+            self.assertLessEqual(
+                button.winfo_rooty() + button.winfo_height(),
+                app.root.winfo_rooty() + app.root.winfo_height(),
+            )
+            with patch("companion_app.app.messagebox.showerror") as showerror:
+                button.invoke()
+            showerror.assert_called_once()
+            self.assertIn("Connect and load", app.status.get())
+        finally:
+            app._close()
+
     def test_deadzone_errors_timeouts_and_disconnect(self):
         link = Mock()
         link.connected = True

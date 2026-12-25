@@ -40,6 +40,16 @@ class App:
 
         self._build_toolbar()
 
+        status_bar = ttk.Frame(self.root)
+        status_bar.pack(fill=tk.X, side=tk.BOTTOM)
+        self.copy_mapping_button = ttk.Button(
+            status_bar, text="Copy Steam mapping", command=self._copy_steam_mapping
+        )
+        self.copy_mapping_button.pack(side=tk.RIGHT, padx=4)
+        ttk.Label(status_bar, textvariable=self.status, anchor=tk.W).pack(
+            fill=tk.X, side=tk.LEFT, expand=True
+        )
+
         notebook = ttk.Notebook(self.root)
         notebook.pack(fill=tk.BOTH, expand=True)
         self.live = LiveViewPanel(notebook, self.link)
@@ -49,9 +59,6 @@ class App:
         notebook.add(self.calibration, text="Calibration")
         notebook.add(self.deadzone, text="Controls")
 
-        ttk.Label(self.root, textvariable=self.status, anchor=tk.W).pack(
-            fill=tk.X, side=tk.BOTTOM
-        )
         self.root.protocol("WM_DELETE_WINDOW", self._close)
         self._poll_timer = self.root.after(POLL_INTERVAL_MS, self._poll)
 
@@ -78,6 +85,13 @@ class App:
         )
 
         self._refresh_ports()
+
+    def _copy_steam_mapping(self) -> None:
+        copied = self.deadzone.copy_steam_mapping()
+        message = self.deadzone.status.cget("text")
+        self.status.set(message)
+        if not copied:
+            messagebox.showerror("Steam mapping", message, parent=self.root)
 
     def _refresh_ports(self) -> None:
         try:
