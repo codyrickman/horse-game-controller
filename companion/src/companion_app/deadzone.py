@@ -24,6 +24,7 @@ class DeadzonePanel(ttk.Frame):
         self._timeout: str | None = None
         self._loaded = False
         self._updating = False
+        self._inactivity_supported = False
         self._mapping_settings: tuple[str, str] | None = None
         self._raw: dict[str, int] = {}
         self._cal: dict[str, int] = {}
@@ -34,13 +35,22 @@ class DeadzonePanel(ttk.Frame):
         self.movement_rates: dict[str, tk.StringVar] = {}
         self.rate_spins: dict[str, tk.Spinbox] = {}
 
-        ttk.Label(
-            self, text="Neutral deadzone (% of travel); remaining range is rescaled.", wraplength=590,
-        ).pack(fill=tk.X, padx=8, pady=3)
-        ttk.Label(
-            self, text="Shaded: proposed deadzone   Blue: raw input   Orange: current controller output",
-            wraplength=590,
-        ).pack(fill=tk.X, padx=8)
+        safety = ttk.Frame(self)
+        safety.pack(fill=tk.X, padx=8, pady=3)
+        ttk.Label(safety, text="Inactivity timeout (s; 0 = off):").pack(side=tk.LEFT)
+        self.inactivity_timeout = tk.StringVar(value="30")
+        self.inactivity_spin = tk.Spinbox(
+            safety, from_=0, to=3600, width=5, textvariable=self.inactivity_timeout
+        )
+        self.inactivity_spin.pack(side=tk.LEFT, padx=4)
+        self.inactivity_timeout.trace_add("write", lambda *_args: self._changed())
+        self.load_button = ttk.Button(safety, text="Reload", command=self.load)
+        self.load_button.pack(side=tk.LEFT, padx=4)
+        self.save_button = ttk.Button(safety, text="Save Settings", command=self.save)
+        self.save_button.pack(side=tk.LEFT)
+
+        self.status = ttk.Label(self, text="Connect to load settings.", wraplength=590)
+        self.status.pack(fill=tk.X, padx=8, pady=3)
 
         axes = ttk.Frame(self)
         axes.pack(fill=tk.X, padx=4)
@@ -136,10 +146,6 @@ class DeadzonePanel(ttk.Frame):
 
         buttons = ttk.Frame(self)
         buttons.pack(fill=tk.X, padx=8, pady=6)
-        self.load_button = ttk.Button(buttons, text="Reload", command=self.load)
-        self.load_button.pack(side=tk.LEFT, padx=(0, 4))
-        self.save_button = ttk.Button(buttons, text="Save Settings", command=self.save)
-        self.save_button.pack(side=tk.LEFT)
         ttk.Label(buttons, text="Rumble limit (%):").pack(side=tk.LEFT, padx=(12, 4))
         self.rumble_limit = tk.StringVar(value="0")
         self.rumble_spin = tk.Spinbox(buttons, from_=0, to=100, width=4,
@@ -154,8 +160,6 @@ class DeadzonePanel(ttk.Frame):
         self.rumble_gain.trace_add("write", lambda *_args: self._changed())
         self.rumble_test = ttk.Button(buttons, text="Test motor", command=self.test_rumble)
         self.rumble_test.pack(side=tk.LEFT, padx=4)
-        self.status = ttk.Label(self, text="Connect to load settings.", wraplength=590)
-        self.status.pack(fill=tk.X, padx=8)
         self._update_controls()
 
     def _update_controls(self) -> None:
@@ -176,6 +180,9 @@ class DeadzonePanel(ttk.Frame):
         self.save_button.configure(state=tk.NORMAL if enabled else tk.DISABLED)
         self.rumble_spin.configure(state=tk.NORMAL if enabled else tk.DISABLED)
         self.gain_spin.configure(state=tk.NORMAL if enabled else tk.DISABLED)
+        self.inactivity_spin.configure(
+            state=tk.NORMAL if enabled and self._inactivity_supported else tk.DISABLED
+        )
         self.rumble_test.configure(state=tk.NORMAL if enabled else tk.DISABLED)
         self.load_button.configure(
             state=tk.NORMAL if self.link.connected and idle else tk.DISABLED
@@ -231,6 +238,7 @@ class DeadzonePanel(ttk.Frame):
         self._timeout = None
         self._pending = None
         self._loaded = False
+        self._inactivity_supported = False
         self._mapping_settings = None
         self._raw.clear()
         self._cal.clear()
@@ -241,6 +249,7 @@ class DeadzonePanel(ttk.Frame):
         self.stirrup_button.set("A")
         self.rumble_limit.set("0")
         self.rumble_gain.set("100")
+        self.inactivity_timeout.set("30")
         self.gallop_enabled.set(False)
         self.coast_enabled.set(True)
         self.coast_duration.set("20")
@@ -316,6 +325,12 @@ class DeadzonePanel(ttk.Frame):
             data["coasting"] = {
                 "enabled": self.coast_enabled.get(), "duration_seconds": int(duration),
             }
+            if self._inactivity_supported:
+                timeout = self.inactivity_timeout.get()
+                if not timeout.isascii() or not timeout.isdecimal() or not 0 <= int(timeout) <= 3600:
+                    self.status.configure(text="Inactivity timeout must be a whole number from 0 to 3600 seconds.")
+                    return
+                data["inactivity_timeout"] = int(timeout)
             self._send("save_deadzones", data)
 
     def _rumble_value(self, *, gain: bool = False) -> int | None:
@@ -453,6 +468,13 @@ class DeadzonePanel(ttk.Frame):
                     or not 1 <= coasting["duration_seconds"] <= 3600):
                 self._failed("Controller returned invalid Y coasting settings.")
                 return
+            inactivity = msg.get("inactivity_timeout")
+            if "inactivity_timeout" in msg and (
+                type(inactivity) is not int or not 0 <= inactivity <= 3600
+            ):
+                self._failed("Controller returned an invalid inactivity timeout.")
+                return
+            self._inactivity_supported = "inactivity_timeout" in msg
             self._updating = True
             for axis in AXES:
                 self.values[axis].set(zones[axis])
@@ -464,6 +486,7 @@ class DeadzonePanel(ttk.Frame):
             self.gallop_enabled.set(gallop_enabled)
             self.coast_enabled.set(coasting["enabled"])
             self.coast_duration.set(str(coasting["duration_seconds"]))
+            self.inactivity_timeout.set(str(inactivity) if self._inactivity_supported else "")
             for name, variable in self.movement_rates.items():
                 variable.set(str(movement_rates[name]))
             for name in INPUTS:
@@ -476,9 +499,12 @@ class DeadzonePanel(ttk.Frame):
             self.after_cancel(self._timeout)
         self._timeout = None
         self._pending = None
-        self.status.configure(text={
-            "get_deadzones": "Settings loaded.",
+        message = {
+            "get_deadzones": "Settings loaded. Shaded: proposed; blue: raw; orange: output.",
             "save_deadzones": "Settings saved.",
             "test_rumble": "Motor test started.",
-        }[command])
+        }[command]
+        if command in ("get_deadzones", "save_deadzones") and not self._inactivity_supported:
+            message += " Update firmware to configure inactivity timeout."
+        self.status.configure(text=message)
         self._update_controls()

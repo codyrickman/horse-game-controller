@@ -158,12 +158,28 @@ class Sensors:
 
     def __init__(self, calibration=None):
         self._calibration = calibration
+        self.inactive = False
+        self._activity_at = time.ticks_ms()
+        self._activity_values = [None, None, None, None]
         if ADC is not None:
             reins = calibration.rein_calibration() if calibration is not None else None
             left_stirrup = (calibration.stirrup_calibration("left")
                             if calibration is not None else None)
             right_stirrup = (calibration.stirrup_calibration("right")
                              if calibration is not None else None)
+            def activity_span(values, fallback):
+                if values is None:
+                    return fallback
+                if "max" in values:
+                    return abs(values["max"] - values["zero"])
+                return abs(values["medium"] - values["zero"]) * 2
+
+            self._activity_spans = (
+                activity_span(reins["right"] if reins else None, config.HX711_FULL_SCALE_COUNTS),
+                activity_span(reins["left"] if reins else None, config.HX711_2_FULL_SCALE_COUNTS),
+                activity_span(left_stirrup, config.HX711_3_FULL_SCALE_COUNTS),
+                activity_span(right_stirrup, config.HX711_4_FULL_SCALE_COUNTS),
+            )
             self._hx711 = self._make_load_cell(
                 config.PIN_HX711_DT, config.PIN_HX711_SCK,
                 config.HX711_FULL_SCALE_COUNTS, config.HX711_DIRECTION,
@@ -276,6 +292,30 @@ class Sensors:
             print(json.dumps({"event": "stirrup_sample", "id": capture["stream_id"],
                               "error": capture["error"]}))
 
+    def _update_activity(self, enabled, now):
+        changed = False
+        for index, cell in enumerate((self._hx711, self._hx711_2, self._hx711_3, self._hx711_4)):
+            sample = cell.sample
+            if not enabled["reins" if index < 2 else "stirrup"]:
+                self._activity_values[index] = None
+                continue
+            if type(sample) is not int:
+                continue
+            previous = self._activity_values[index]
+            threshold = max(1, (self._activity_spans[index] + 99) // 100)
+            if previous is None:
+                self._activity_values[index] = sample
+            elif abs(sample - previous) >= threshold:
+                self._activity_values[index] = sample
+                changed = True
+        timeout = (self._calibration.inactivity_timeout() if self._calibration is not None
+                   else config.INACTIVITY_TIMEOUT_SECONDS)
+        if changed or not timeout:
+            self._activity_at = now
+            self.inactive = False
+        elif not self.inactive:
+            self.inactive = time.ticks_diff(now, self._activity_at) >= timeout * 1000
+
     def _stirrup_button(self, forces, now, enabled):
         ready = (self._hx711_3.sample is not None, self._hx711_4.sample is not None)
         lost_sensor = any(was and not is_ready
@@ -353,6 +393,19 @@ class Sensors:
         stirrup = sum(stirrup_forces)
         enabled = (self._calibration.enabled_inputs() if self._calibration is not None
                    else {"reins": True, "stirrup": True})
+        now = time.ticks_ms()
+        self._record_stirrups(now)
+        self._update_activity(enabled, now)
+        if self.inactive:
+            self._y_milli = Y_NEUTRAL_MILLI
+            self._last_y_at = now
+            self._coast_remainder = 0
+            self._coast_duration_ms = None
+            self._stirrup_button(stirrup_forces, now, False)
+            return {
+                "x": 32768, "y": 32768, "yaw": 32768, "rx": 32768, "ry": 32768,
+                "button_a": False, "button_b": False, "button_x": False, "button_y": False,
+            }
         if not enabled["reins"]:
             right = left = 0
         if not enabled["stirrup"]:
@@ -366,8 +419,6 @@ class Sensors:
                  else {"acceleration": 100, "deceleration": 100})
         force = (stirrup_force * rates["acceleration"]
                  - min(both_pulled, 32768) * rates["deceleration"])
-        now = time.ticks_ms()
-        self._record_stirrups(now)
         elapsed = max(0, time.ticks_diff(now, self._last_y_at))
         self._last_y_at = now
         movement = abs(force) * config.Y_AXIS_RATE_PER_SECOND * elapsed // (32768 * 100)

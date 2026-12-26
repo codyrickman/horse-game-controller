@@ -108,6 +108,8 @@ class CompanionLink:
                     calibration.validate_movement_rates(data["movement_rates"])
                 if "coasting" in data:
                     calibration.validate_coasting(data["coasting"])
+                if "inactivity_timeout" in data:
+                    calibration.validate_inactivity_timeout(data["inactivity_timeout"])
             except ValueError as error:
                 print(json.dumps({"ok": False, "error": str(error)}))
             else:
@@ -206,6 +208,7 @@ class CompanionLink:
                 gallop_enabled = calibration.gallop_enabled()
                 movement_rates = calibration.movement_rates()
                 coasting = calibration.coasting()
+                inactivity_timeout = calibration.inactivity_timeout()
             except ValueError as error:
                 print(json.dumps({"cmd": cmd, "id": msg.get("id"),
                                   "ok": False, "error": str(error)}))
@@ -215,7 +218,8 @@ class CompanionLink:
                                   "stirrup_button": stirrup_button,
                                   "enabled_inputs": enabled_inputs, "rumble_limit": rumble_limit,
                                   "rumble_gain": rumble_gain, "gallop_enabled": gallop_enabled,
-                                  "movement_rates": movement_rates, "coasting": coasting}))
+                                  "movement_rates": movement_rates, "coasting": coasting,
+                                  "inactivity_timeout": inactivity_timeout}))
         elif cmd == "save_deadzones":
             try:
                 calibration.save_deadzones(msg.get("data"), config.CALIBRATION_FILE)
@@ -238,6 +242,8 @@ class CompanionLink:
                 level = calibration.validate_rumble_limit(data.get("level"))
                 if self.rumble is None:
                     raise ValueError("Rumble motor is unavailable.")
+                if sensors.inactive is True:
+                    raise ValueError("Move a sensor before testing the motor.")
                 self.rumble.test(level)
             except (ValueError, OSError) as error:
                 print(json.dumps({"cmd": cmd, "id": msg.get("id"), "ok": False,

@@ -692,7 +692,8 @@ class ControllerChartWidgetTests(unittest.TestCase):
                                   "rumble_limit": 35, "rumble_gain": 100,
                                   "gallop_enabled": False,
                                   "movement_rates": {"acceleration": 100, "deceleration": 150},
-                                  "coasting": {"enabled": True, "duration_seconds": 20}})
+                                  "coasting": {"enabled": True, "duration_seconds": 20},
+                                  "inactivity_timeout": 30})
             self.root.update()
             self.assertEqual(panel.values["x"].get(), 10)
             self.assertEqual(panel.values["y"].get(), 20)
@@ -706,6 +707,7 @@ class ControllerChartWidgetTests(unittest.TestCase):
             self.assertEqual(panel.movement_rates["deceleration"].get(), "150")
             self.assertTrue(panel.coast_enabled.get())
             self.assertEqual(panel.coast_duration.get(), "20")
+            self.assertEqual(panel.inactivity_timeout.get(), "30")
             self.assertIn("Settings loaded.", panel.status.cget("text"))
             panel.update_snapshot({"x": 34000, "y": 1000, "yaw": 35000},
                                   {"x": 32768, "y": 0, "yaw": 32768})
@@ -733,6 +735,7 @@ class ControllerChartWidgetTests(unittest.TestCase):
             panel.gallop_enabled.set(True)
             panel.coast_enabled.set(False)
             panel.coast_duration.set("30")
+            panel.inactivity_timeout.set("45")
             panel.movement_rates["acceleration"].set("75")
             panel.movement_rates["deceleration"].set("250")
             self.root.update()
@@ -748,7 +751,8 @@ class ControllerChartWidgetTests(unittest.TestCase):
                          "enabled_inputs": {"reins": False, "stirrup": False},
                          "rumble_limit": 65, "rumble_gain": 200, "gallop_enabled": True,
                          "movement_rates": {"acceleration": 75, "deceleration": 250},
-                         "coasting": {"enabled": False, "duration_seconds": 30}},
+                         "coasting": {"enabled": False, "duration_seconds": 30},
+                         "inactivity_timeout": 45},
             })
             self.assertEqual(str(panel.save_button["state"]), "disabled")
             panel.handle_message({"cmd": "save_deadzones", "id": 2, "ok": True})
@@ -761,7 +765,8 @@ class ControllerChartWidgetTests(unittest.TestCase):
                                   "rumble_limit": 65, "rumble_gain": 200,
                                   "gallop_enabled": True,
                                   "movement_rates": {"acceleration": 75, "deceleration": 250},
-                                  "coasting": {"enabled": False, "duration_seconds": 30}})
+                                  "coasting": {"enabled": False, "duration_seconds": 30},
+                                  "inactivity_timeout": 45})
             self.assertEqual(panel.values["x"].get(), 25)
             self.assertEqual(panel.values["yaw"].get(), 30)
             self.assertEqual(panel.stirrup_button.get(), "B")
@@ -770,6 +775,7 @@ class ControllerChartWidgetTests(unittest.TestCase):
             self.assertTrue(panel.gallop_enabled.get())
             self.assertFalse(panel.coast_enabled.get())
             self.assertEqual(panel.coast_duration.get(), "30")
+            self.assertEqual(panel.inactivity_timeout.get(), "45")
             self.assertEqual(panel.movement_rates["deceleration"].get(), "250")
             panel.test_rumble()
             self.assertEqual(link.send.call_args.args[0],
@@ -797,6 +803,8 @@ class ControllerChartWidgetTests(unittest.TestCase):
                 "movement_rates": {"acceleration": 100, "deceleration": 100},
                 "coasting": {"enabled": True, "duration_seconds": 20},
             })
+            self.assertEqual(str(panel.inactivity_spin["state"]), "disabled")
+            self.assertIn("Update firmware", panel.status.cget("text"))
             panel.copy_steam_mapping()
             panel.clipboard_append.assert_called_once_with(
                 "030010518a2e00000500000000000000,Horse Game Controller V1,"
@@ -877,7 +885,8 @@ class ControllerChartWidgetTests(unittest.TestCase):
                                   "rumble_limit": 0, "rumble_gain": 100,
                                   "gallop_enabled": False,
                                   "movement_rates": {"acceleration": 100, "deceleration": 100},
-                                  "coasting": {"enabled": True, "duration_seconds": 20}})
+                                  "coasting": {"enabled": True, "duration_seconds": 20},
+                                  "inactivity_timeout": 30})
             panel.save()
             panel._failed()
             self.assertIn("may have succeeded", panel.status.cget("text"))
@@ -983,7 +992,8 @@ class ControllerChartWidgetTests(unittest.TestCase):
                                   "rumble_limit": 0, "rumble_gain": 100,
                                   "gallop_enabled": False,
                                   "movement_rates": {"acceleration": 100, "deceleration": 100},
-                                  "coasting": {"enabled": True, "duration_seconds": 20}})
+                                  "coasting": {"enabled": True, "duration_seconds": 20},
+                                  "inactivity_timeout": 30})
             for value in ("-1", "101", "1.5", ""):
                 panel.rumble_limit.set(value)
                 panel.test_rumble()
@@ -1013,6 +1023,12 @@ class ControllerChartWidgetTests(unittest.TestCase):
                 self.assertIn("Coasting duration", panel.status.cget("text"))
                 self.assertEqual(link.send.call_count, 1)
             panel.coast_duration.set("20")
+            for value in ("-1", "3601", "1.5", ""):
+                panel.inactivity_timeout.set(value)
+                panel.save()
+                self.assertIn("Inactivity timeout", panel.status.cget("text"))
+                self.assertEqual(link.send.call_count, 1)
+            panel.inactivity_timeout.set("30")
             panel.test_rumble()
             panel.handle_message({"cmd": "test_rumble", "id": 2, "ok": False,
                                   "error": "PWM failed"})
@@ -1110,6 +1126,47 @@ class ControllerChartWidgetTests(unittest.TestCase):
                 self.assertFalse(panel._loaded)
                 self.assertIn("update the firmware" if value is None else "invalid Y coasting",
                               panel.status.cget("text"))
+        finally:
+            panel.reset()
+            panel.destroy()
+
+    def test_inactivity_setting_and_save_fit_default_window(self):
+        link = Mock(connected=False)
+        link.list_ports.return_value = []
+        with patch("companion_app.app.SerialLink", return_value=link):
+            app = App()
+        try:
+            app.deadzone.master.select(app.deadzone)
+            app.root.update()
+            right = app.root.winfo_rootx() + app.root.winfo_width()
+            bottom = app.root.winfo_rooty() + app.root.winfo_height()
+            for widget in (app.deadzone.inactivity_spin, app.deadzone.load_button,
+                           app.deadzone.save_button, app.deadzone.status):
+                with self.subTest(widget=widget):
+                    self.assertTrue(widget.winfo_ismapped())
+                    self.assertLessEqual(widget.winfo_rootx() + widget.winfo_width(), right)
+                    self.assertLessEqual(widget.winfo_rooty() + widget.winfo_height(), bottom)
+        finally:
+            app._close()
+
+    def test_inactivity_setting_rejects_invalid_firmware_value(self):
+        link = Mock(connected=True)
+        link.send.return_value = True
+        panel = DeadzonePanel(self.root, link)
+        try:
+            panel.load()
+            panel.handle_message({
+                "cmd": "get_deadzones", "id": 1, "ok": True,
+                "deadzones": {"x": 0, "y": 0, "yaw": 0},
+                "rein_axis": "x", "stirrup_button": "a",
+                "enabled_inputs": {"reins": True, "stirrup": True},
+                "rumble_limit": 0, "rumble_gain": 100, "gallop_enabled": False,
+                "movement_rates": {"acceleration": 100, "deceleration": 100},
+                "coasting": {"enabled": True, "duration_seconds": 20},
+                "inactivity_timeout": True,
+            })
+            self.assertFalse(panel._loaded)
+            self.assertIn("invalid inactivity timeout", panel.status.cget("text"))
         finally:
             panel.reset()
             panel.destroy()
