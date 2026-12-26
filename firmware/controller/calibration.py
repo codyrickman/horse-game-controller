@@ -254,6 +254,17 @@ class Calibration:
             "enabled": True, "duration_seconds": config.Y_COAST_TO_WALK_SECONDS,
         }))
 
+    @staticmethod
+    def validate_inactivity_timeout(seconds):
+        if type(seconds) is not int or not 0 <= seconds <= 3600:
+            raise ValueError("Inactivity timeout must be an integer from 0 to 3600 seconds")
+        return seconds
+
+    def inactivity_timeout(self):
+        return self.validate_inactivity_timeout(
+            self.data.get("inactivity_timeout", config.INACTIVITY_TIMEOUT_SECONDS)
+        )
+
     def save_deadzones(self, data: dict, path: str) -> None:
         zones = self.validate_deadzones(data)
         if "yaw" not in data:
@@ -276,6 +287,10 @@ class Calibration:
             candidate["movement_rates"] = self.validate_movement_rates(data["movement_rates"])
         if "coasting" in data:
             candidate["coasting"] = self.validate_coasting(data["coasting"])
+        if "inactivity_timeout" in data:
+            candidate["inactivity_timeout"] = self.validate_inactivity_timeout(
+                data["inactivity_timeout"]
+            )
         Calibration(candidate).save(path)
         self.data = candidate
 

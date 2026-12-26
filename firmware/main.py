@@ -24,17 +24,22 @@ def main() -> None:
     try:
         while True:
             raw = sensors.read()
-            raw["rx"] = camera.update()
+            camera_x = camera.update()
+            raw["rx"] = 32768 if sensors.inactive else camera_x
+            if sensors.inactive:
+                gallop.update(32768, False, False)
+                rumble.stop()
             calibrated = calibration.apply(raw)
             reporter.send(calibrated)
             link.poll(raw, calibrated, calibration, sensors)
-            game_level = reporter.feedback.intensity() if reporter._configured else 0
-            tap = any(calibrated["button_" + name] for name in ("a", "b", "x", "y"))
-            gallop_level = gallop.update(
-                calibrated["y"], tap, reporter._configured and calibration.gallop_enabled()
-            )
-            rumble.update(game_level, calibration.rumble_limit(), calibration.rumble_gain(),
-                          gallop_level)
+            if not sensors.inactive:
+                game_level = reporter.feedback.intensity() if reporter._configured else 0
+                tap = any(calibrated["button_" + name] for name in ("a", "b", "x", "y"))
+                gallop_level = gallop.update(
+                    calibrated["y"], tap, reporter._configured and calibration.gallop_enabled()
+                )
+                rumble.update(game_level, calibration.rumble_limit(), calibration.rumble_gain(),
+                              gallop_level)
             time.sleep_ms(config.LOOP_INTERVAL_MS)
     finally:
         rumble.stop()

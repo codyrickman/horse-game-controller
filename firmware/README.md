@@ -314,6 +314,18 @@ pending taps; after re-enabling, release it before the next tap. The sensors
 continue to be read for calibration and diagnostics, including timeout errors.
 Both inputs default to enabled for existing calibration files.
 
+The **Controls** inactivity timeout defaults to 30 seconds even for existing
+calibration files; set 0 to disable it or 1–3600 seconds to change it. After
+no enabled load cell changes by approximately 1% of its calibrated span for
+that duration, the firmware centers all gamepad axes, releases buttons, clears
+the accumulated Y and tap state, and stops all motor effects. A steady held
+input also times out. The next qualifying sensor movement resumes normal
+outputs, including any inputs still held. Disabled inputs, BOOTSEL, and host
+rumble do not reset the timer; sensor noise can. Motor tests are rejected while
+timed out. The setting persists and applies without restarting. This is not a
+hardware watchdog and cannot guarantee shutdown if the firmware or hardware
+stops running correctly.
+
 General min/center/max axis calibration is not implemented. The HID sender
 expects integer 16-bit axis values and boolean buttons. The companion's raw
 X value is already centered and scaled from the HX711 readings.

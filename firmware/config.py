@@ -5,6 +5,7 @@ USB_PRODUCT = "Horse Game Controller V1"
 
 # Main loop tick, in milliseconds.
 LOOP_INTERVAL_MS = 10
+INACTIVITY_TIMEOUT_SECONDS = 30
 
 # Where calibration data is persisted on the Pico's flash filesystem.
 CALIBRATION_FILE = "calibration.json"

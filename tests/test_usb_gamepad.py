@@ -337,6 +337,7 @@ class UsbGamepadTests(unittest.TestCase):
         snapshot = state(100, 200, True)
         sensors = Mock()
         sensors.read.return_value = snapshot
+        sensors.inactive = False
         calibration = Mock()
         calibration.apply.return_value = snapshot
         calibration_type = Mock()
@@ -410,6 +411,152 @@ class UsbGamepadTests(unittest.TestCase):
             ))
             self.assertEqual(struct.unpack("<HHHHHB", report),
                              (32768, 32768, 40960, 49152, 32768, 0))
+
+    def test_inactivity_neutralizes_sensors_and_wakes_on_one_percent_movement(self):
+        stored = calibration.Calibration()
+        cells = [idle_load_cell() for _ in range(4)]
+        for cell in cells:
+            cell.sample = 0
+        cells[2].read.return_value = 12000
+        with patch.object(sensors, "ADC", Mock()), patch.object(
+            sensors, "HX711", Mock(side_effect=cells)
+        ):
+            device = sensors.Sensors(stored)
+            device.read()
+            self.clock = 29999
+            self.assertLess(device.read()["y"], 32768)
+            cells[0].sample = 9999
+            self.clock = 30000
+            self.assertEqual(device.read(), state())
+            self.assertTrue(device.inactive)
+            self.clock = 31000
+            self.assertEqual(device.read(), state())
+            cells[0].sample = 10000
+            self.assertEqual(device.read()["y"], 32768)
+            self.assertFalse(device.inactive)
+            self.clock = 31100
+            self.assertLess(device.read()["y"], 32768)
+
+    def test_inactivity_timeout_can_be_disabled(self):
+        stored = calibration.Calibration({"inactivity_timeout": 0})
+        cells = [idle_load_cell() for _ in range(4)]
+        for cell in cells:
+            cell.sample = 0
+        cells[2].read.return_value = 12000
+        with patch.object(sensors, "ADC", Mock()), patch.object(
+            sensors, "HX711", Mock(side_effect=cells)
+        ):
+            device = sensors.Sensors(stored)
+            device.read()
+            self.clock = 100000
+            self.assertLess(device.read()["y"], 32768)
+            self.assertFalse(device.inactive)
+
+    def test_inactivity_uses_calibrated_span_and_ignores_disabled_sensors(self):
+        stored = calibration.Calibration({
+            "inactivity_timeout": 1,
+            "reins": {
+                "right": {"zero": 0, "medium": 1000, "max": 2000},
+                "left": {"zero": 0, "medium": 1000, "max": 2000},
+            },
+            "enabled_inputs": {"reins": True, "stirrup": False},
+        })
+        cells = [idle_load_cell() for _ in range(4)]
+        for cell in cells:
+            cell.sample = 0
+        with patch.object(sensors, "ADC", Mock()), patch.object(
+            sensors, "HX711", Mock(side_effect=cells)
+        ):
+            device = sensors.Sensors(stored)
+            device.read()
+            cells[0].sample = 19
+            self.clock = 500
+            device.read()
+            cells[0].sample = 20
+            self.clock = 999
+            device.read()
+            cells[2].sample = 100000
+            self.clock = 1998
+            device.read()
+            self.assertFalse(device.inactive)
+            self.clock = 1999
+            device.read()
+            self.assertTrue(device.inactive)
+            cells[0].sample = 0
+            device.read()
+            self.assertFalse(device.inactive)
+
+    def test_inactivity_stays_latched_across_tick_wrap_and_sensor_reconnect(self):
+        stored = calibration.Calibration({"inactivity_timeout": 1})
+        cells = [idle_load_cell() for _ in range(4)]
+        for cell in cells:
+            cell.sample = 0
+        with (
+            patch.object(sensors, "ADC", Mock()),
+            patch.object(sensors, "HX711", Mock(side_effect=cells)),
+            patch.object(sensors.time, "ticks_diff",
+                         lambda a, b: ((a - b + (1 << 29)) % (1 << 30)) - (1 << 29)),
+        ):
+            device = sensors.Sensors(stored)
+            device.read()
+            self.clock = 1000
+            device.read()
+            self.assertTrue(device.inactive)
+            cells[0].sample = None
+            self.clock = (1 << 29) + 1000
+            device.read()
+            self.assertTrue(device.inactive)
+            cells[0].sample = 0
+            device.read()
+            self.assertTrue(device.inactive)
+            cells[0].sample = 10000
+            device.read()
+            self.assertFalse(device.inactive)
+            self.clock += 1000
+            device.read()
+            self.assertTrue(device.inactive)
+            stored.data["inactivity_timeout"] = 0
+            device.read()
+            self.assertFalse(device.inactive)
+            self.clock += 100000
+            device.read()
+            stored.data["inactivity_timeout"] = 1
+            device.read()
+            self.assertFalse(device.inactive)
+            self.clock += 1000
+            device.read()
+            self.assertTrue(device.inactive)
+
+    def test_main_stops_motor_and_suppresses_camera_when_inactive(self):
+        self.open()
+        device = Mock(inactive=True)
+        device.read.return_value = state()
+        stored = Mock()
+        stored.apply.side_effect = lambda value: value
+        calibration_type = Mock()
+        calibration_type.load.return_value = stored
+        motor, gallop, link, camera = Mock(), Mock(), Mock(), Mock()
+        camera.update.return_value = 49152
+        namespace = runpy.run_path(str(ROOT / "firmware/main.py"))
+        with (
+            patch.object(hid_report, "_reporter", self.reporter),
+            patch.dict(namespace["main"].__globals__, {
+                "Sensors": lambda loaded: device,
+                "BootselCameraFlick": lambda: camera,
+                "Calibration": calibration_type,
+                "CompanionLink": lambda rumble: link,
+                "RumbleMotor": lambda: motor,
+                "GallopEffect": lambda: gallop,
+                "time": SimpleNamespace(sleep_ms=Mock(side_effect=StopIteration)),
+            }),
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaises(StopIteration),
+        ):
+            namespace["main"]()
+        self.assertEqual(self.usb.submit_xfer.call_args.args[1], b"\x01" + hid_report.pack_report(state()))
+        motor.update.assert_not_called()
+        self.assertEqual(motor.stop.call_count, 2)
+        gallop.update.assert_called_once_with(32768, False, False)
 
     def test_sensor_reads_each_load_cell(self):
         positive, negative, stirrup = Mock(), Mock(), Mock()
@@ -1038,6 +1185,7 @@ class UsbGamepadTests(unittest.TestCase):
             self.assertFalse(device.read()["button_a"])
 
     def test_y_coasts_to_walk_in_twenty_seconds_then_reins_stop_it(self):
+        stored = calibration.Calibration({"inactivity_timeout": 0})
         right, left, stirrup = Mock(), Mock(), Mock()
         right.read.return_value = left.read.return_value = 0
         stirrup.read.return_value = 32768
@@ -1047,7 +1195,7 @@ class UsbGamepadTests(unittest.TestCase):
                 side_effect=(right, left, stirrup, idle_load_cell())
             )),
         ):
-            device = sensors.Sensors()
+            device = sensors.Sensors(stored)
             self.clock += 1000
             full_y = device.read()["y"]
             self.assertEqual(full_y, 0)
@@ -1103,6 +1251,7 @@ class UsbGamepadTests(unittest.TestCase):
     def test_coasting_enable_and_duration_apply_immediately(self):
         stored = calibration.Calibration({
             "coasting": {"enabled": False, "duration_seconds": 10},
+            "inactivity_timeout": 0,
         })
         right, left, stirrup = Mock(), Mock(), Mock()
         right.read.return_value = left.read.return_value = 0
@@ -1504,6 +1653,17 @@ class RumbleMotorTests(unittest.TestCase):
         self.assertFalse(command(101)["ok"])
         motor.test.side_effect = OSError("PWM failed")
         self.assertIn("PWM failed", command(50)["error"])
+
+    def test_test_command_rejects_inactive_controller(self):
+        motor = Mock()
+        link = comms.CompanionLink.__new__(comms.CompanionLink)
+        link.rumble = motor
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            link._handle(json.dumps({"cmd": "test_rumble", "id": 1, "data": {"level": 50}}),
+                         calibration.Calibration(), Mock(inactive=True))
+        self.assertIn("Move a sensor", json.loads(output.getvalue())["error"])
+        motor.test.assert_not_called()
 
 
 class ForceFeedbackTests(unittest.TestCase):
@@ -2049,6 +2209,38 @@ class ReinProtocolTests(unittest.TestCase):
 
 
 class DeadzoneTests(unittest.TestCase):
+    def test_inactivity_timeout_protocol_validation_and_persistence(self):
+        stored = calibration.Calibration()
+        link = comms.CompanionLink.__new__(comms.CompanionLink)
+
+        def command(message):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                link._handle(json.dumps(message), stored, Mock())
+            return json.loads(output.getvalue())
+
+        self.assertEqual(command({"cmd": "get_deadzones"})["inactivity_timeout"], 30)
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "calibration.json")
+            with patch.object(comms.config, "CALIBRATION_FILE", path):
+                for seconds in (0, 1, 3600):
+                    self.assertTrue(command({"cmd": "save_deadzones", "data": {
+                        "x": 0, "y": 0, "inactivity_timeout": seconds,
+                    }})["ok"])
+                    self.assertEqual(calibration.Calibration.load(path).inactivity_timeout(), seconds)
+                self.assertTrue(command({"cmd": "save_deadzones", "data": {
+                    "x": 0, "y": 0,
+                }})["ok"])
+                self.assertEqual(calibration.Calibration.load(path).inactivity_timeout(), 3600)
+                for bad in (-1, 3601, True, 1.5, None, "30"):
+                    self.assertFalse(command({"cmd": "save_deadzones", "data": {
+                        "x": 0, "y": 0, "inactivity_timeout": bad,
+                    }})["ok"])
+                    self.assertFalse(command({"cmd": "set_calibration", "data": {
+                        "inactivity_timeout": bad,
+                    }})["ok"])
+                    self.assertEqual(stored.inactivity_timeout(), 3600)
+
     def test_coasting_settings_default_persist_and_validate(self):
         stored = calibration.Calibration()
         link = comms.CompanionLink.__new__(comms.CompanionLink)
@@ -2395,6 +2587,7 @@ class DeadzoneTests(unittest.TestCase):
                     "gallop_enabled": False,
                     "movement_rates": {"acceleration": 100, "deceleration": 100},
                     "coasting": {"enabled": True, "duration_seconds": 20},
+                    "inactivity_timeout": 30,
                 })
                 self.assertEqual(command({
                     "cmd": "save_deadzones", "id": 2, "data": {"x": 10, "y": 25},

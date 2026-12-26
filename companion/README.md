@@ -120,6 +120,12 @@ The packaged Windows executable requests administrator permission at startup;
 declining the UAC prompt prevents it from running. This does not disable TLS
 certificate verification or establish why a certificate error occurred.
 
+Windows SmartScreen may warn that the downloaded app is unrecognized. A
+publicly trusted code-signing certificate identifies the publisher, but new
+signed releases can still trigger SmartScreen until they gain reputation.
+Self-signed certificates do not establish public trust. See Microsoft's
+[code-signing options](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options).
+
 ## Calibrate the reins
 
 Flash the current firmware, connect the controller, and open **Calibration**:
@@ -204,6 +210,16 @@ connection errors. Release the stirrup after re-enabling it before making a
 new tap; held pressure can affect Y immediately. Live Values and Charts show
 the resulting controller inputs, not the disabled sensors' individual forces.
 Both inputs are enabled by default.
+
+**Inactivity timeout (s; 0 = off)** defaults to 30 seconds, including for
+existing calibrations. Set it from 0 to 3600 and select **Save Settings**.
+After no enabled rein or stirrup sensor changes by roughly 1% of its
+calibrated range for that long, all gamepad axes center, buttons release,
+and rumble stops. A steady held input can therefore time out. Moving an
+enabled sensor by that amount resumes control, including any held inputs.
+Sensor noise may reset the timer. The motor test is unavailable while timed
+out; move a sensor first. BOOTSEL and game rumble do not reset this timer.
+This is a software inactivity feature, not a hardware safety watchdog.
 
 Under **Y axis**, set **Accel (%)** for stirrup acceleration and **Brake (%)**
 for both-rein deceleration, then select **Save Settings**. Each accepts 1–500%
