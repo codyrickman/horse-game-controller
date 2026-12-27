@@ -22,8 +22,10 @@ class GallopEffect:
         self._phase = 0
         self._boost_milli = 0
         self._tap_active = False
+        self._squeeze_boost = None
+        self._holding = False
 
-    def update(self, y, tap, enabled):
+    def update(self, y, tap, enabled, holding=False, squeezing=False):
         now = time.ticks_ms()
         elapsed = (max(0, time.ticks_diff(now, self._last_at))
                    if self._last_at is not None else 0)
@@ -33,10 +35,23 @@ class GallopEffect:
             self._phase = 0
             self._boost_milli = 0
             self._tap_active = tap
+            self._squeeze_boost = None
+            self._holding = False
             return 0
-        self._boost_milli = max(0, self._boost_milli - elapsed * 4096)
+        if squeezing and self._squeeze_boost is None:
+            self._squeeze_boost = self._boost_milli
+        elif not squeezing:
+            self._squeeze_boost = None
+        if holding:
+            if not self._holding and self._squeeze_boost is not None:
+                self._boost_milli = max(self._boost_milli, self._squeeze_boost)
+        else:
+            self._boost_milli = max(0, self._boost_milli - elapsed * 4096)
+        self._holding = holding
         if tap and not self._tap_active:
             self._boost_milli = min(16384 * 1000, self._boost_milli + 4096 * 1000)
+            if self._squeeze_boost is not None:
+                self._squeeze_boost = min(16384 * 1000, self._squeeze_boost + 4096 * 1000)
         self._tap_active = tap
         speed = forward * (49152 + self._boost_milli // 1000) // 65536
         period = 700 - speed * 450 // 32768

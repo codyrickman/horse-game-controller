@@ -47,6 +47,10 @@ The HX711 load cells on GP2/GP3 and GP4/GP5 steer X or yaw. HX711s on
 GP6/GP7 and GP8/GP9 read the left and right stirrups; their combined force
 changes Y over time. A quick press and release of either stirrup generates a
 configurable A/B/X/Y button tap, even while the other stirrup is held.
+A squeeze longer than 500 ms holds the same mapped button and restores Y
+to its press-start value. While squeezed, Y stays steady and gallop rumble
+boosts do not fade; other-stirrup taps can still increase rumble.
+Both-rein braking and the inactivity timeout remain active.
 During gameplay, BOOTSEL sends a brief right-stick flick for camera follow.
 Windows uses generic HID/DirectInput, not
 Xbox/XInput; Linux uses its standard HID input driver.

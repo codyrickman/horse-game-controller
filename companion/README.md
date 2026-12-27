@@ -169,7 +169,7 @@ Connect the controller and use **Stirrup calibration** in the
 
 Calibration uses each full press to determine the sensor's polarity and force scale and persists
 across resets and firmware flashes. The scaled forces of both stirrups are
-summed. Holding either decreases Y over time; pulling both
+summed. Quick presses decrease Y over time; pulling both
 reins increases it only as far as neutral (32768). By default, with stirrups
 released and no both-rein braking, Y coasts from full forward to a 45% walking
 level over 20 seconds and stays there; pull both reins to brake to neutral.
@@ -179,8 +179,13 @@ For counting, both stirrups must reach 10% of their full-press force together,
 then both return to 5% or less. Each stirrup's button press threshold is 50%
 of its average recorded tap peak, and release is 25%. During gameplay, release
 either stirrup within 500 ms to generate a button tap, even while the other
-is held. Longer holds do not generate taps;
-all stirrup pressure continues to affect Y. Choose A, B, X, or Y in the
+is held. A squeeze longer than 500 ms holds the selected button until release
+and restores Y to its value when that squeeze began. During the initial
+500 ms, pressure still accelerates Y so quick taps retain their behavior.
+While either stirrup remains in a long squeeze, stirrup acceleration and
+coasting pause; both-rein braking still works. Overlapping long squeezes
+hold until both have been released. Choose A, B, X, or Y under
+**Stirrup tap/hold (1-4)** in the
 **Controls** tab and select **Save Settings**. The labels correspond to HID
 buttons 1, 2, 3, and 4 respectively; actual game mappings depend on the host
 or controller-mapping software. Map the selected button to gallop/sprint.
@@ -204,10 +209,11 @@ persist and apply load-cell calibration.
 Flash the current firmware, connect the controller, and open **Controls**.
 Uncheck **Reins enabled** or **Stirrup enabled** to ignore that input for
 gameplay. Disabling the reins centers steering and stops rein braking;
-disabling the stirrup stops its Y acceleration and button taps; Y can still
+disabling the stirrup stops its Y acceleration, button taps, and holds; Y can still
 coast toward the walking level if enabled. The sensors are still read for calibration and report
 connection errors. Release the stirrup after re-enabling it before making a
-new tap; held pressure can affect Y immediately. Live Values and Charts show
+new tap or squeeze; held pressure can affect Y immediately before rearming.
+Live Values and Charts show
 the resulting controller inputs, not the disabled sensors' individual forces.
 Both inputs are enabled by default.
 
@@ -249,7 +255,12 @@ Input, RDR Online, and Windows forwarding have not been verified. See the
 Enable **Gallop rumble effect** and save settings to add a pulsing effect while
 the connected gamepad's calibrated Y output is forward. Higher forward Y
 deflection and recent stirrup taps make it faster and stronger; the tap boost
-fades and scales down with forward Y. At the 45% walking level, unboosted
+fades and scales down with forward Y. A long squeeze restores the boost from
+the start of that press and stops its decay until release. Taps on the other
+stirrup can still increase the boost without releasing the held gamepad button.
+The motor continues pulsing rather than holding a constant PWM output;
+both-rein braking still reduces the effect, and inactivity still stops it.
+At the 45% walking level, unboosted
 pulses request 60% motor PWM, capped by the rumble limit. With coasting enabled,
 releasing the stirrups lets Y coast toward walking speed, reducing the effect.
 Pull both reins to stop it. It estimates speed from

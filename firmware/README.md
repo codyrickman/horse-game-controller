@@ -149,6 +149,10 @@ enabled, it produces pulses while the USB gamepad is configured and the
 calibrated Y output is forward of neutral (below 32768). Greater forward
 deflection makes the pulses faster and stronger. Each stirrup tap temporarily
 boosts the effect; the boost decays over time and scales with forward Y.
+A stirrup squeeze longer than 500 ms restores the press-start boost and
+pauses its decay until release. Other-stirrup taps can increase it while
+the mapped button stays held. Pulses continue normally; braking and the
+inactivity timeout still reduce or stop the effect.
 At the 45% walking level, an unboosted pulse requests 60% motor PWM; this can
 be adjusted with `GALLOP_WALK_PWM_PERCENT` (0–75) in `config.py`. The
 rumble limit still caps the output. Pulse strength falls below this level when
@@ -209,8 +213,8 @@ leave it unloaded at startup and tune `HX711_3_FULL_SCALE_COUNTS` and
 `HX711_4_DIRECTION` for the right, as needed. Existing left-only calibration
 remains usable; the right sensor uses the fallback until calibrated.
 
-Y starts at 32768 on boot. The scaled stirrup forces are summed, and holding
-either stirrup decreases Y over time;
+Y starts at 32768 on boot. The scaled stirrup forces are summed, and quick
+presses decrease Y over time;
 pulling both reins increases it toward neutral (32768), using the weaker rein's
 force. Holding both reins cannot move Y past neutral.
 With coasting enabled and no stirrup pressure or both-rein braking, Y coasts
@@ -220,7 +224,7 @@ set this behavior; defaults are enabled and 20 seconds, with a 1–3600 second
 range. Starting below full forward reaches the walking level sooner. When
 disabled, Y holds its current value after the controls are released.
 If braking has already taken Y below the walking level, coasting does not
-raise it. Holding a stirrup continues to accelerate; pulling both reins brakes
+raise it. A long squeeze pauses acceleration and coasting; pulling both reins brakes
 to neutral. The walking level is adjustable with `Y_WALK_PERCENT` (1–99) in
 `config.py` and accounts for the saved Y deadzone.
 This is an estimate, not the game's actual horse speed. The opposing forces combine and
@@ -245,12 +249,19 @@ thresholds are divided by two for each stirrup; recalibrate for individual
 sensitivity. Either stirrup crossing its press threshold and returning to its
 release threshold within 500 ms generates a selected button tap on release,
 even while the other stirrup is held. Releases in the same loop generate one tap.
-Holding longer does not tap or repeat; pressure still affects Y as above.
+Holding longer holds the same selected button until release and restores
+Y to its value at the start of the press, without undoing braking toward
+neutral. The first 500 ms still accelerate normally to preserve quick taps.
+While either stirrup is in a long squeeze, all stirrup acceleration and
+coasting pause; both-rein braking remains active. Overlapping long squeezes
+hold until both are released. The button mapping is latched at press start;
+changing it applies to the next squeeze. Pressure already present at startup
+must be released before it can trigger a tap or hold.
 The different press/release thresholds reduce noise-triggered taps. Default
 thresholds, maximum impulse duration, and button timing can be adjusted in
 `config.py` and require reflashing; saved thresholds override the defaults.
 A sensor timeout cancels an unfinished
-impulse; each stirrup must return to its released range before another tap.
+impulse or hold; each stirrup must return to its released range before another tap or hold.
 An available stirrup continues to operate if the other times out.
 
 Reads do not wait for conversions, so each latest value is reused between

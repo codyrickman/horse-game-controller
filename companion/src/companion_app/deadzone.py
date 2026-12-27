@@ -118,7 +118,7 @@ class DeadzonePanel(ttk.Frame):
         self.rein_axis.trace_add("write", lambda *_args: self._changed())
         tap_row = ttk.Frame(steering)
         tap_row.pack(fill=tk.X, padx=8, pady=4)
-        ttk.Label(tap_row, text="Stirrup tap (HID 1-4):").pack(side=tk.LEFT)
+        ttk.Label(tap_row, text="Stirrup tap/hold (1-4):").pack(side=tk.LEFT)
         self.stirrup_button = tk.StringVar(value="A")
         self.tap_select = ttk.Combobox(
             tap_row, textvariable=self.stirrup_button,
