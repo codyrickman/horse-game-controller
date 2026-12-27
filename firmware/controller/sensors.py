@@ -159,6 +159,12 @@ class Sensors:
     def __init__(self, calibration=None):
         self._calibration = calibration
         self.inactive = False
+        self.stirrup_held = False
+        self._tap_active = False
+        self._stirrup_pressed_at = [None, None]
+        self._stirrup_pressed_y = [0, 0]
+        self._stirrup_buttons = ["a", "a"]
+        self._hold_button = "a"
         self._activity_at = time.ticks_ms()
         self._activity_values = [None, None, None, None]
         if ADC is not None:
@@ -205,8 +211,6 @@ class Sensors:
             self._coast_remainder = 0
             self._coast_duration_ms = None
             self._stirrup_armed = [False, False]
-            self._stirrup_pressed_at = [None, None]
-            self._tap_active = False
             self._tap_changed_at = None
             self._tap_button = "a"
             self._pending_stirrup_taps = 0
@@ -327,6 +331,7 @@ class Sensors:
             self._tap_active = False
             self._tap_changed_at = None
             self._pending_stirrup_taps = 0
+            self.stirrup_held = False
             return False
 
         thresholds = (self._calibration.stirrup_thresholds()
@@ -334,6 +339,7 @@ class Sensors:
         sensitivity = (self._calibration.stirrup_sensitivity()
                        if self._calibration is not None else 1)
         completed = False
+        held = []
         for index, side in enumerate(("left", "right")):
             if not ready[index]:
                 self._stirrup_armed[index] = False
@@ -361,7 +367,21 @@ class Sensors:
                 self._stirrup_armed[index] = True
             elif forces[index] >= press and self._stirrup_armed[index]:
                 self._stirrup_pressed_at[index] = now
+                self._stirrup_pressed_y[index] = self._y_milli
+                self._stirrup_buttons[index] = (
+                    self._calibration.stirrup_button() if self._calibration is not None else "a"
+                )
                 self._stirrup_armed[index] = False
+            if (self._stirrup_pressed_at[index] is not None
+                    and time.ticks_diff(now, self._stirrup_pressed_at[index])
+                    > config.STIRRUP_TAP_MAX_MS):
+                held.append(index)
+        if held and not self.stirrup_held:
+            index = max(held, key=lambda i: time.ticks_diff(now, self._stirrup_pressed_at[i]))
+            # Restore the press-start speed without undoing braking toward neutral.
+            self._y_milli = min(self._y_milli, self._stirrup_pressed_y[index])
+            self._hold_button = self._stirrup_buttons[index]
+        self.stirrup_held = bool(held)
         if completed:
             self._pending_stirrup_taps += 1
 
@@ -378,6 +398,14 @@ class Sensors:
                                 if self._calibration is not None else "a")
             self._tap_active = True
             self._tap_changed_at = now
+        return self._tap_active
+
+    @property
+    def stirrup_pressed(self):
+        return any(value is not None for value in self._stirrup_pressed_at)
+
+    @property
+    def stirrup_tap(self):
         return self._tap_active
 
     def read(self) -> dict:
@@ -410,11 +438,14 @@ class Sensors:
             right = left = 0
         if not enabled["stirrup"]:
             stirrup = 0
+        tap = self._stirrup_button(stirrup_forces, now, enabled["stirrup"])
         rein_value = max(0, min(65535, 32768 + right - left))
         rein_axis = self._calibration.rein_axis() if self._calibration is not None else "x"
         both_pulled = max(0, min(left, right) - FORCE_THRESHOLD)
         stirrup_force = max(0, min(stirrup, 32768) - FORCE_THRESHOLD)
         stirrup_force = stirrup_force * 32768 // (32768 - FORCE_THRESHOLD)
+        if self.stirrup_held:
+            stirrup_force = 0
         rates = (self._calibration.movement_rates() if self._calibration is not None
                  else {"acceleration": 100, "deceleration": 100})
         force = (stirrup_force * rates["acceleration"]
@@ -428,7 +459,8 @@ class Sensors:
         )
         coasting = (self._calibration.coasting() if self._calibration is not None
                     else {"enabled": True, "duration_seconds": config.Y_COAST_TO_WALK_SECONDS})
-        if coasting["enabled"] and not stirrup_force and force == 0 and self._y_milli > Y_NEUTRAL_MILLI:
+        if (coasting["enabled"] and not self.stirrup_held and not stirrup_force
+                and force == 0 and self._y_milli > Y_NEUTRAL_MILLI):
             deadzone = (self._calibration.deadzones()["y"]
                         if self._calibration is not None else 0)
             threshold = 32768 * deadzone // 100
@@ -449,7 +481,8 @@ class Sensors:
                 self._coast_remainder = 0
         else:
             self._coast_remainder = 0
-        tap = self._stirrup_button(stirrup_forces, now, enabled["stirrup"])
+        button = self._hold_button if self.stirrup_held else self._tap_button
+        pressed = self.stirrup_held or tap
 
         return {
             "x": rein_value if rein_axis == "x" else 32768,
@@ -457,8 +490,8 @@ class Sensors:
             "yaw": rein_value if rein_axis == "yaw" else 32768,
             "rx": 32768,
             "ry": 32768,
-            "button_a": tap and self._tap_button == "a",
-            "button_b": tap and self._tap_button == "b",
-            "button_x": tap and self._tap_button == "x",
-            "button_y": tap and self._tap_button == "y",
+            "button_a": pressed and button == "a",
+            "button_b": pressed and button == "b",
+            "button_x": pressed and button == "x",
+            "button_y": pressed and button == "y",
         }

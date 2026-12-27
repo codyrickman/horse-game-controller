@@ -34,9 +34,10 @@ def main() -> None:
             link.poll(raw, calibrated, calibration, sensors)
             if not sensors.inactive:
                 game_level = reporter.feedback.intensity() if reporter._configured else 0
-                tap = any(calibrated["button_" + name] for name in ("a", "b", "x", "y"))
                 gallop_level = gallop.update(
-                    calibrated["y"], tap, reporter._configured and calibration.gallop_enabled()
+                    calibrated["y"], sensors.stirrup_tap,
+                    reporter._configured and calibration.gallop_enabled(),
+                    holding=sensors.stirrup_held, squeezing=sensors.stirrup_pressed,
                 )
                 rumble.update(game_level, calibration.rumble_limit(), calibration.rumble_gain(),
                               gallop_level)

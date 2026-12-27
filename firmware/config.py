@@ -41,7 +41,7 @@ Y_WALK_PERCENT = 45
 # Motor PWM during a walking pulse, before the rumble limit is applied.
 GALLOP_WALK_PWM_PERCENT = 60
 
-# A quick press and release of either stirrup generates a configurable button tap.
+# Quick releases tap the mapped button; longer squeezes hold it and the starting Y.
 STIRRUP_TAP_PRESS_THRESHOLD = 3277
 STIRRUP_TAP_RELEASE_THRESHOLD = 1638
 STIRRUP_TAP_MAX_MS = 500

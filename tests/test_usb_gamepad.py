@@ -338,6 +338,9 @@ class UsbGamepadTests(unittest.TestCase):
         sensors = Mock()
         sensors.read.return_value = snapshot
         sensors.inactive = False
+        sensors.stirrup_tap = False
+        sensors.stirrup_held = True
+        sensors.stirrup_pressed = True
         calibration = Mock()
         calibration.apply.return_value = snapshot
         calibration_type = Mock()
@@ -371,7 +374,7 @@ class UsbGamepadTests(unittest.TestCase):
                          b"\x01" + struct.pack("<HHHHHB", 100, 200, 32768, 49152, 32768, 1))
         camera.update.assert_called_once_with()
         link.poll.assert_called_once_with(snapshot, snapshot, calibration, sensors)
-        gallop.update.assert_called_once_with(200, True, True)
+        gallop.update.assert_called_once_with(200, False, True, holding=True, squeezing=True)
         motor.update.assert_called_once_with(0, 40, 200, 12000)
         motor.stop.assert_called_once_with()
 
@@ -768,7 +771,7 @@ class UsbGamepadTests(unittest.TestCase):
             right.read.return_value = 0
             result = device.read()
             self.assertTrue(result["button_a"])
-            self.assertLess(result["y"], before)
+            self.assertEqual(result["y"], before)
             self.clock += 100
             left.read.return_value = 0
             self.assertFalse(device.read()["button_a"])
@@ -1159,6 +1162,108 @@ class UsbGamepadTests(unittest.TestCase):
                     self.clock += 40
                     self.assertEqual(hid_report.pack_report(device.read())[-1], 0)
 
+    def test_squeeze_holds_selected_button_and_initial_y_until_release(self):
+        for bit, name in enumerate(("a", "b", "x", "y")):
+            with self.subTest(button=name):
+                stored = calibration.Calibration({
+                    "stirrup_button": name, "inactivity_timeout": 0,
+                })
+                cells = [idle_load_cell() for _ in range(4)]
+                for cell in cells:
+                    cell.sample = 0
+                with patch.object(sensors, "ADC", Mock()), patch.object(
+                    sensors, "HX711", Mock(side_effect=cells)
+                ):
+                    device = sensors.Sensors(stored)
+                    device.read()
+                    device._y_milli = 50000 * 1000
+                    initial_y = device.read()["y"]
+                    squeeze, tap = cells[2 + bit % 2], cells[3 - bit % 2]
+                    squeeze.read.return_value = 10000
+                    device.read()
+                    self.clock += 500
+                    self.assertFalse(device.read()["button_" + name])
+                    self.clock += 1
+                    held = device.read()
+                    self.assertEqual(held["y"], initial_y)
+                    self.assertEqual(hid_report.pack_report(held)[-1], 1 << bit)
+                    stored.data["stirrup_button"] = "b" if name == "a" else "a"
+                    squeeze.read.return_value = 2000
+                    self.clock += 1000
+                    self.assertEqual(device.read(), held)
+                    tap.read.return_value = 5000
+                    device.read()
+                    self.clock += 100
+                    tap.read.return_value = 0
+                    self.assertEqual(device.read(), held)
+                    self.assertTrue(device.stirrup_tap)
+                    self.clock += 40
+                    self.assertEqual(device.read(), held)
+                    self.assertFalse(device.stirrup_tap)
+                    squeeze.read.return_value = 0
+                    self.clock += 1000
+                    released = device.read()
+                    self.assertEqual(hid_report.pack_report(released)[-1], 0)
+                    self.assertGreater(released["y"], initial_y)
+
+    def test_squeeze_allows_braking_and_cancels_on_disable_timeout_or_disconnect(self):
+        for cancel in ("disable", "timeout", "disconnect"):
+            with self.subTest(cancel=cancel):
+                stored = calibration.Calibration({"inactivity_timeout": 1})
+                cells = [idle_load_cell() for _ in range(4)]
+                for cell in cells:
+                    cell.sample = 0
+                with patch.object(sensors, "ADC", Mock()), patch.object(
+                    sensors, "HX711", Mock(side_effect=cells)
+                ):
+                    device = sensors.Sensors(stored)
+                    device.read()
+                    device._y_milli = 50000 * 1000
+                    cells[2].read.return_value = 10000
+                    device.read()
+                    self.clock += 501
+                    held = device.read()
+                    self.assertTrue(held["button_a"])
+                    cells[0].read.return_value = cells[1].read.return_value = 10000
+                    self.clock += 100
+                    self.assertGreater(device.read()["y"], held["y"])
+                    if cancel == "disable":
+                        stored.data["enabled_inputs"] = {"reins": True, "stirrup": False}
+                    elif cancel == "timeout":
+                        self.clock += 1000
+                    else:
+                        cells[2].sample = None
+                        cells[2].read.return_value = 0
+                    self.assertFalse(device.read()["button_a"])
+                    self.assertFalse(device.stirrup_held)
+
+    def test_overlapping_squeezes_hold_until_both_are_released(self):
+        cells = [idle_load_cell() for _ in range(4)]
+        for cell in cells:
+            cell.sample = 0
+        with patch.object(sensors, "ADC", Mock()), patch.object(
+            sensors, "HX711", Mock(side_effect=cells)
+        ):
+            device = sensors.Sensors(calibration.Calibration({"inactivity_timeout": 0}))
+            device.read()
+            device._y_milli = 50000 * 1000
+            cells[2].read.return_value = 5000
+            device.read()
+            self.clock += 501
+            held = device.read()
+            cells[3].read.return_value = 5000
+            device.read()
+            self.clock += 501
+            self.assertEqual(device.read(), held)
+            cells[2].read.return_value = 0
+            self.assertEqual(device.read(), held)
+            self.clock += 1000
+            self.assertEqual(device.read(), held)
+            cells[3].read.return_value = 0
+            self.assertFalse(device.read()["button_a"])
+            self.clock += 1000
+            self.assertGreater(device.read()["y"], held["y"])
+
     def test_stirrup_disconnect_does_not_generate_tap_or_rearm_while_loaded(self):
         rp2 = ModuleType("rp2")
         rp2.bootsel_button = lambda: 0
@@ -1447,6 +1552,36 @@ class UsbGamepadTests(unittest.TestCase):
 
 
 class RumbleMotorTests(unittest.TestCase):
+    def test_squeeze_preserves_initial_boost_allows_taps_and_resumes_decay(self):
+        clock = [0]
+        with (
+            patch.object(rumble.time, "ticks_ms", lambda: clock[0], create=True),
+            patch.object(rumble.time, "ticks_diff", lambda a, b: a - b, create=True),
+        ):
+            effect = rumble.GallopEffect()
+            initial = effect.update(10000, True, True)
+            effect.update(10000, False, True, squeezing=True)
+            clock[0] = 500
+            effect.update(10000, False, True, squeezing=True)
+            self.assertLess(effect._boost_milli, 4096 * 1000)
+            clock[0] = 501
+            effect.update(10000, False, True, holding=True, squeezing=True)
+            self.assertEqual(effect._boost_milli, 4096 * 1000)
+            for _ in range(100):
+                clock[0] += 100
+                effect.update(10000, False, True, holding=True, squeezing=True)
+                self.assertEqual(effect._boost_milli, 4096 * 1000)
+            effect._phase = 0
+            self.assertEqual(effect.update(10000, False, True, True, True), initial)
+            boosted = effect.update(10000, True, True, True, True)
+            self.assertGreater(boosted, initial)
+            self.assertEqual(effect._boost_milli, 8192 * 1000)
+            clock[0] += 1000
+            effect.update(10000, False, True)
+            self.assertEqual(effect._boost_milli, 4096 * 1000)
+            self.assertEqual(effect.update(10000, False, False, True, True), 0)
+            self.assertEqual(effect._boost_milli, 0)
+
     def test_walking_gallop_has_sustainable_pulses_within_limit(self):
         clock = [0]
         pwm, pin = Mock(), Mock()
